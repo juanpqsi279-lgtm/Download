@@ -88,6 +88,10 @@ def _lyrics_dir() -> Path:
     return USER_DATA_DIR / "lyrics"
 
 
+def _subtitles_dir() -> Path:
+    return USER_DATA_DIR / "subtitles"
+
+
 def _probe_cache_file() -> Path:
     return USER_DATA_DIR / "probe_cache.json"
 
@@ -1118,4 +1122,155 @@ def lookup_lyrics_online(
         )
     out.sort(key=lambda item: bool(item.get("has_synced")), reverse=True)
     return out[:6]
+
+
+_SRT_TIMING_RE = re.compile(r"(\d{2}:\d{2}:\d{2}),(\d{3})")
+
+
+def srt_to_vtt(raw_text: str) -> str:
+    """Convert .srt subtitle text (or plain WebVTT) into clean WebVTT."""
+    cleaned = (raw_text or "").lstrip("\ufeff").replace("\r\n", "\n").strip()
+    if not cleaned:
+        return ""
+    if cleaned.upper().startswith("WEBVTT"):
+        return cleaned
+    converted = _SRT_TIMING_RE.sub(r"\1.\2", cleaned)
+    return "WEBVTT\n\n" + converted
+
+
+def _format_vtt_ts(seconds: float) -> str:
+    total_ms = max(0, int(round(seconds * 1000)))
+    hrs = total_ms // 3_600_000
+    mins = (total_ms % 3_600_000) // 60_000
+    secs = (total_ms % 60_000) // 1000
+    ms = total_ms % 1000
+    return f"{hrs:02d}:{mins:02d}:{secs:02d}.{ms:03d}"
+
+
+def _sidecar_subtitle_path(resolved: Path) -> Path:
+    return _subtitles_dir() / f"{_sidecar_cover_key(resolved)}.vtt"
+
+
+def get_video_subtitles(path: Path) -> dict[str, Any]:
+    """Locate adjacent .vtt/.srt, cached sidecar, or embedded subtitle stream via FFmpeg."""
+    if not is_allowed_media_path(path):
+        raise PermissionError("Archivo fuera de las carpetas permitidas.")
+    resolved = path.resolve()
+    if not resolved.is_file():
+        return {"found": False, "source": None, "vtt": ""}
+
+    stem = resolved.with_suffix("")
+    adjacent_candidates = [
+        resolved.with_suffix(".vtt"),
+        resolved.with_suffix(".srt"),
+        Path(f"{stem}.es.vtt"),
+        Path(f"{stem}.es.srt"),
+        Path(f"{stem}.en.vtt"),
+        Path(f"{stem}.en.srt"),
+    ]
+    for cand in adjacent_candidates:
+        if cand.is_file():
+            raw = cand.read_text(encoding="utf-8", errors="ignore")
+            vtt = srt_to_vtt(raw)
+            if vtt:
+                return {"found": True, "source": "local_file", "vtt": vtt}
+
+    sidecar = _sidecar_subtitle_path(resolved)
+    if sidecar.is_file():
+        vtt = srt_to_vtt(sidecar.read_text(encoding="utf-8", errors="ignore"))
+        if vtt:
+            return {"found": True, "source": "saved", "vtt": vtt}
+
+    ffmpeg = resolve_binary("ffmpeg")
+    if ffmpeg:
+        cmd = [
+            ffmpeg,
+            "-v",
+            "error",
+            "-i",
+            str(resolved),
+            "-map",
+            "0:s:0",
+            "-f",
+            "webvtt",
+            "-",
+        ]
+        try:
+            proc = subprocess.run(cmd, **_subprocess_kwargs())
+            if proc.returncode == 0 and proc.stdout:
+                vtt = srt_to_vtt(proc.stdout.decode("utf-8", errors="ignore"))
+                if vtt:
+                    return {"found": True, "source": "embedded", "vtt": vtt}
+        except Exception:
+            pass
+
+    return {"found": False, "source": None, "vtt": ""}
+
+
+def generate_video_subtitles(path: Path, language: str = "es") -> dict[str, Any]:
+    """Generate WebVTT subtitles offline when faster-whisper/whisper is available."""
+    if not is_allowed_media_path(path):
+        raise PermissionError("Archivo fuera de las carpetas permitidas.")
+    resolved = path.resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError("El archivo multimedia no existe.")
+
+    lang_code = (language or "es").split("-")[0].strip().lower() or "es"
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+        backend = ("faster_whisper", WhisperModel)
+    except Exception:
+        try:
+            import whisper  # type: ignore[import-not-found]
+
+            backend = ("whisper", whisper)
+        except Exception as exc:
+            raise RuntimeError(
+                "Para transcribir archivos completos instala faster-whisper, o usa "
+                "'Subtítulos en vivo (tiempo real)' o carga un .srt/.vtt."
+            ) from exc
+
+    ffmpeg = resolve_binary("ffmpeg")
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg no está disponible para extraer el audio del video.")
+
+    with tempfile.TemporaryDirectory(prefix="exclaim_sub_") as tmp_dir:
+        wav_path = Path(tmp_dir) / "audio16k.wav"
+        proc = subprocess.run(
+            [ffmpeg, "-v", "error", "-y", "-i", str(resolved), "-vn", "-ac", "1", "-ar", "16000", str(wav_path)],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if proc.returncode != 0 or not wav_path.is_file():
+            raise RuntimeError("No se pudo extraer la pista de audio del video.")
+
+        lines = ["WEBVTT", ""]
+        if backend[0] == "faster_whisper":
+            model = backend[1]("base", device="cpu", compute_type="int8")
+            segments, _ = model.transcribe(str(wav_path), language=lang_code)
+            for seg in segments:
+                txt = str(seg.text or "").strip()
+                if txt:
+                    lines.append(f"{_format_vtt_ts(float(seg.start))} --> {_format_vtt_ts(float(seg.end))}")
+                    lines.append(txt)
+                    lines.append("")
+        else:
+            model = backend[1].load_model("base")
+            res = model.transcribe(str(wav_path), language=lang_code)
+            for seg in res.get("segments") or []:
+                txt = str(seg.get("text") or "").strip()
+                if txt:
+                    lines.append(
+                        f"{_format_vtt_ts(float(seg.get('start', 0.0)))} --> "
+                        f"{_format_vtt_ts(float(seg.get('end', 0.0)))}"
+                    )
+                    lines.append(txt)
+                    lines.append("")
+
+    vtt_text = "\n".join(lines).strip()
+    _subtitles_dir().mkdir(parents=True, exist_ok=True)
+    _sidecar_subtitle_path(resolved).write_text(vtt_text, encoding="utf-8")
+    return {"found": True, "source": "ai_generated", "vtt": vtt_text}
 

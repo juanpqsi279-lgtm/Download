@@ -36,7 +36,9 @@ from app.library_service import (
     create_playlist,
     delete_playlist,
     extract_embedded_cover,
+    generate_video_subtitles,
     get_track_lyrics,
+    get_video_subtitles,
     guess_media_mime,
     is_allowed_media_path,
     list_extra_folders,
@@ -67,6 +69,7 @@ from app.schemas import (
     PlaylistCreateRequest,
     PlaylistUpdateRequest,
     SettingsUpdateRequest,
+    SubtitleGenerateRequest,
 )
 from app.updater import check_app_update, download_and_apply_app_update, update_ytdlp_engine
 
@@ -552,6 +555,26 @@ async def api_library_auto_lyrics(req: LyricsLookupRequest) -> dict[str, object]
         return {"results": results}
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"No se pudo buscar la letra en línea: {exc}") from exc
+
+
+@app.get("/api/library/subtitles")
+async def api_library_get_subtitles(path: str = Query(..., min_length=1, max_length=1024)) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(get_video_subtitles, Path(path))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/library/subtitles/generate")
+async def api_library_generate_subtitles(req: SubtitleGenerateRequest) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(generate_video_subtitles, Path(req.path), req.language)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

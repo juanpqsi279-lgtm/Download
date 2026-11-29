@@ -842,6 +842,47 @@ def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     assert "1.7.2" in out_body.read_text(encoding="utf-8")
 
 
+def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
+    from app import library_service as lib
+
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "PLAYLISTS_FILE", tmp_path / "userdata" / "playlists.json")
+    dl_dir = tmp_path / "downloads"
+    dl_dir.mkdir()
+    monkeypatch.setattr(lib, "get_download_dir", lambda: dl_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+
+    vtt = lib.srt_to_vtt("1\n00:00:01,200 --> 00:00:03,500\nHola mundo\n")
+    assert vtt.startswith("WEBVTT")
+    assert "00:00:01.200 --> 00:00:03.500" in vtt
+
+    video_path = dl_dir / "clip.mp4"
+    video_path.write_bytes(b"0000")
+    srt_path = dl_dir / "clip.srt"
+    srt_path.write_text("1\n00:00:00,500 --> 00:00:02,000\nSubtitulo de prueba\n", encoding="utf-8")
+
+    with TestClient(app) as client:
+        resp = client.get("/api/library/subtitles", params={"path": str(video_path)})
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert payload["found"] is True
+        assert payload["source"] == "local_file"
+        assert "00:00:00.500 --> 00:00:02.000" in payload["vtt"]
+
+    root = Path(__file__).resolve().parent.parent
+    html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
+    for token in (
+        'id="videoGestureLayer"',
+        'id="videoSubtitleOverlay"',
+        'id="videoLiveCcBtn"',
+        'id="videoUpNextDrawer"',
+        "glass-drawer-sheet",
+    ):
+        assert token in html_text, f"Missing {token} in index.html"
+
+
 
 
 

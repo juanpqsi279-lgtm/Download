@@ -170,3 +170,8 @@ class LyricsLookupRequest(BaseModel):
     artist: str = Field(default="", max_length=300)
     title: str = Field(default="", max_length=300)
     album: str = Field(default="", max_length=300)
+
+
+class SubtitleGenerateRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    language: str = Field(default="es", max_length=16)
