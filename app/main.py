@@ -36,13 +36,16 @@ from app.library_service import (
     create_playlist,
     delete_playlist,
     extract_embedded_cover,
+    get_track_lyrics,
     guess_media_mime,
     is_allowed_media_path,
     list_extra_folders,
     list_playlists,
+    lookup_lyrics_online,
     lookup_metadata_online,
     register_external_paths,
     remove_scan_folder,
+    save_track_lyrics,
     save_uploaded_media,
     scan_library,
     update_playlist,
@@ -55,6 +58,8 @@ from app.schemas import (
     DownloadRequest,
     JobStatusResponse,
     LibraryRegisterRequest,
+    LyricsLookupRequest,
+    LyricsSaveRequest,
     MediaInfoResponse,
     MetadataApplyRequest,
     MetadataLookupRequest,
@@ -514,6 +519,39 @@ async def api_library_delete_playlist(playlist_id: str) -> dict[str, bool]:
     if not delete_playlist(playlist_id):
         raise HTTPException(status_code=404, detail="Lista de reproducción no encontrada.")
     return {"deleted": True}
+
+
+@app.get("/api/library/lyrics")
+async def api_library_get_lyrics(path: str = Query(..., min_length=1, max_length=1024)) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(get_track_lyrics, Path(path))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+
+@app.post("/api/library/lyrics")
+async def api_library_save_lyrics(req: LyricsSaveRequest) -> dict[str, object]:
+    try:
+        return await asyncio.to_thread(save_track_lyrics, Path(req.path), req.lyrics)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/library/lyrics/auto")
+async def api_library_auto_lyrics(req: LyricsLookupRequest) -> dict[str, object]:
+    try:
+        results = await asyncio.to_thread(
+            lookup_lyrics_online,
+            req.query,
+            req.artist,
+            req.title,
+            req.album,
+        )
+        return {"results": results}
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"No se pudo buscar la letra en línea: {exc}") from exc
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

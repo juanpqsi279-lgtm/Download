@@ -115,7 +115,7 @@ class JobStatusResponse(BaseModel):
 
 class SettingsUpdateRequest(BaseModel):
     download_dir: str | None = Field(default=None, max_length=512)
-    theme: Literal["dark", "light", "system"] | None = None
+    theme: Literal["dark", "light", "amoled", "system"] | None = None
 
 
 class OpenPathRequest(BaseModel):
@@ -158,3 +158,15 @@ class PlaylistUpdateRequest(BaseModel):
     name: str | None = Field(default=None, max_length=80)
     kind: Literal["audio", "video", "mixed"] | None = None
     items: list[str] | None = Field(default=None, max_length=500)
+
+
+class LyricsSaveRequest(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    lyrics: str = Field(default="", max_length=200_000)
+
+
+class LyricsLookupRequest(BaseModel):
+    query: str = Field(default="", max_length=300)
+    artist: str = Field(default="", max_length=300)
+    title: str = Field(default="", max_length=300)
+    album: str = Field(default="", max_length=300)

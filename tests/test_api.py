@@ -664,5 +664,55 @@ def test_wav_sidecar_cover_and_device_folder_discovery(tmp_path: Path, monkeypat
         assert str(dev_mp3.resolve()) not in app_paths
 
 
+def test_lyrics_adjacent_lrc_and_sidecar_persistence(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from app import library_service as lib
+    from app.config import resolve_binary
+
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "PLAYLISTS_FILE", tmp_path / "userdata" / "playlists.json")
+    dl_dir = tmp_path / "downloads"
+    dl_dir.mkdir()
+    monkeypatch.setattr(lib, "get_download_dir", lambda: dl_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+
+    ffmpeg = resolve_binary("ffmpeg")
+    assert ffmpeg is not None
+    track_path = dl_dir / "Cancion.mp3"
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "0.3", "-q:a", "9", str(track_path)],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and track_path.is_file()
+
+    with TestClient(app) as client:
+        # Initially empty
+        empty = client.get("/api/library/lyrics", params={"path": str(track_path)}).json()
+        assert empty["found"] is False
+
+        # Save synced lyrics into sidecar
+        saved = client.post(
+            "/api/library/lyrics",
+            json={"path": str(track_path), "lyrics": "[00:01.00] Hola mundo\n[00:05.50] Segunda linea"},
+        )
+        assert saved.status_code == 200
+        assert saved.json()["found"] is True
+        assert saved.json()["synced"] is True
+        assert saved.json()["source"] == "saved"
+
+        fetched = client.get("/api/library/lyrics", params={"path": str(track_path)}).json()
+        assert fetched["found"] is True and fetched["synced"] is True
+
+        # Adjacent .lrc file takes precedence over sidecar
+        track_path.with_suffix(".lrc").write_text("[00:02.00] Local LRC override", encoding="utf-8")
+        fetched_local = client.get("/api/library/lyrics", params={"path": str(track_path)}).json()
+        assert fetched_local["source"] == "local_lrc"
+        assert "Local LRC override" in fetched_local["lyrics"]
+
+
+
 
 

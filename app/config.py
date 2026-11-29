@@ -14,7 +14,7 @@ from typing import Any
 
 APP_NAME = "!Download"
 APP_DEVELOPER = "Juan Corporation"
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.7.0"
 GITHUB_REPO = os.getenv("DOWNLOAD_GITHUB_REPO", "juanpqsi279-lgtm/Download")
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
@@ -174,7 +174,7 @@ def load_settings() -> dict[str, Any]:
     try:
         raw = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
         if isinstance(raw, dict):
-            if raw.get("theme") in {"dark", "light", "system"}:
+            if raw.get("theme") in {"dark", "light", "amoled", "system"}:
                 defaults["theme"] = raw["theme"]
             if isinstance(raw.get("download_dir"), str) and raw["download_dir"].strip():
                 defaults["download_dir"] = raw["download_dir"].strip()

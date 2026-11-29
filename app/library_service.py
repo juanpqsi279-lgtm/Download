@@ -84,6 +84,10 @@ def _covers_dir() -> Path:
     return USER_DATA_DIR / "covers"
 
 
+def _lyrics_dir() -> Path:
+    return USER_DATA_DIR / "lyrics"
+
+
 def _probe_cache_file() -> Path:
     return USER_DATA_DIR / "probe_cache.json"
 
@@ -976,3 +980,118 @@ def delete_playlist(playlist_id: str) -> bool:
             return False
         _save_playlists_raw(filtered)
         return True
+
+
+_LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]")
+
+
+def _sidecar_lyrics_path(resolved: Path) -> Path:
+    return _lyrics_dir() / f"{_sidecar_cover_key(resolved)}.lrc"
+
+
+def get_track_lyrics(path: Path) -> dict[str, Any]:
+    """Return local .lrc or saved sidecar lyrics for an allowed track path."""
+    if not is_allowed_media_path(path):
+        raise PermissionError("Archivo fuera de las carpetas permitidas.")
+    resolved = path.resolve()
+    adjacent_lrc = resolved.with_suffix(".lrc")
+    sidecar_lrc = _sidecar_lyrics_path(resolved)
+
+    text = ""
+    source = "none"
+    if adjacent_lrc.is_file():
+        text = adjacent_lrc.read_text(encoding="utf-8", errors="ignore").strip()
+        if text:
+            source = "local_lrc"
+    if not text and sidecar_lrc.is_file():
+        text = sidecar_lrc.read_text(encoding="utf-8", errors="ignore").strip()
+        if text:
+            source = "saved"
+
+    return {
+        "found": bool(text),
+        "synced": bool(_LRC_TIMESTAMP_RE.search(text)) if text else False,
+        "lyrics": text,
+        "source": source,
+    }
+
+
+def save_track_lyrics(path: Path, lyrics: str) -> dict[str, Any]:
+    """Persist plain or synced (.lrc) lyrics into sidecar storage for an allowed track."""
+    if not is_allowed_media_path(path):
+        raise PermissionError("Archivo fuera de las carpetas permitidas.")
+    resolved = path.resolve()
+    if not resolved.is_file():
+        raise FileNotFoundError("El archivo multimedia no existe.")
+
+    cleaned = (lyrics or "").replace("\r\n", "\n").strip()
+    sidecar = _sidecar_lyrics_path(resolved)
+    if not cleaned:
+        if sidecar.is_file():
+            sidecar.unlink()
+        return {"found": False, "synced": False, "lyrics": "", "source": "none"}
+
+    _lyrics_dir().mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(cleaned, encoding="utf-8")
+    return {
+        "found": True,
+        "synced": bool(_LRC_TIMESTAMP_RE.search(cleaned)),
+        "lyrics": cleaned,
+        "source": "saved",
+    }
+
+
+def lookup_lyrics_online(
+    query: str = "",
+    artist: str = "",
+    title: str = "",
+    album: str = "",
+) -> list[dict[str, Any]]:
+    """Query LRCLIB free public API for synced and plain lyrics."""
+    params: dict[str, str] = {}
+    clean_title = clean_track_query(title or query)
+    clean_artist = (artist or "").strip()
+    if clean_artist and clean_title:
+        params["track_name"] = clean_title
+        params["artist_name"] = clean_artist
+    elif clean_title:
+        params["q"] = clean_title
+    else:
+        return []
+    if (album or "").strip():
+        params["album_name"] = album.strip()
+
+    resp = httpx.get(
+        "https://lrclib.net/api/search",
+        params=params,
+        timeout=10.0,
+        headers={"User-Agent": "!Download/1.7.0 (https://github.com/juanpqsi279-lgtm/Download)"},
+    )
+    resp.raise_for_status()
+    raw_items = resp.json()
+    if not isinstance(raw_items, list):
+        return []
+
+    out: list[dict[str, Any]] = []
+    for entry in raw_items[:10]:
+        if not isinstance(entry, dict):
+            continue
+        synced = str(entry.get("syncedLyrics") or "").strip()
+        plain = str(entry.get("plainLyrics") or "").strip()
+        if not synced and not plain:
+            continue
+        out.append(
+            {
+                "id": entry.get("id"),
+                "title": str(entry.get("trackName") or entry.get("name") or "").strip(),
+                "artist": str(entry.get("artistName") or "").strip(),
+                "album": str(entry.get("albumName") or "").strip(),
+                "duration": entry.get("duration"),
+                "synced_lyrics": synced,
+                "plain_lyrics": plain,
+                "has_synced": bool(synced),
+            }
+        )
+    out.sort(key=lambda item: bool(item.get("has_synced")), reverse=True)
+    return out[:6]
+

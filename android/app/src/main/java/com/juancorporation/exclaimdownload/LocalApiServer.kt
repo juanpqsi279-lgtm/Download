@@ -28,7 +28,7 @@ class LocalApiServer(
     private val engine: DownloadManagerEngine,
 ) {
     private val prefs = app.getSharedPreferences("exclaim_download_prefs", Context.MODE_PRIVATE)
-    private val library = MediaLibraryManager(app)
+    val library = MediaLibraryManager(app)
     private val clientPool = Executors.newCachedThreadPool()
     private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     @Volatile private var running = true
@@ -195,7 +195,7 @@ class LocalApiServer(
         if (method == "POST" && path == "/api/settings") {
             val req = JSONObject(bodyBytes.toString(StandardCharsets.UTF_8))
             val theme = req.optString("theme", "").trim()
-            if (theme in setOf("dark", "light", "system")) {
+            if (theme in setOf("dark", "light", "amoled", "system")) {
                 prefs.edit().putString("theme", theme).apply()
             }
             val currentTheme = prefs.getString("theme", "dark") ?: "dark"
@@ -467,6 +467,38 @@ class LocalApiServer(
                 sendJson(output, 200, JSONObject().put("deleted", true))
             } else {
                 sendJson(output, 404, JSONObject().put("detail", "Lista no encontrada."))
+            }
+            return
+        }
+
+        if (method == "GET" && path == "/api/library/lyrics") {
+            val targetPath = parseQueryParam(query, "path") ?: ""
+            sendJson(output, 200, library.getTrackLyrics(targetPath))
+            return
+        }
+
+        if (method == "POST" && path == "/api/library/lyrics") {
+            val req = JSONObject(bodyBytes.toString(StandardCharsets.UTF_8))
+            try {
+                sendJson(output, 200, library.saveTrackLyrics(req.optString("path", ""), req.optString("lyrics", "")))
+            } catch (exc: IllegalArgumentException) {
+                sendJson(output, 400, JSONObject().put("detail", exc.message))
+            }
+            return
+        }
+
+        if (method == "POST" && path == "/api/library/lyrics/auto") {
+            val req = JSONObject(bodyBytes.toString(StandardCharsets.UTF_8))
+            try {
+                val results = library.lookupLyricsOnline(
+                    req.optString("query", ""),
+                    req.optString("artist", ""),
+                    req.optString("title", ""),
+                    req.optString("album", ""),
+                )
+                sendJson(output, 200, JSONObject().put("results", results))
+            } catch (exc: Exception) {
+                sendJson(output, 502, JSONObject().put("detail", "No se pudo buscar la letra: ${exc.message}"))
             }
             return
         }

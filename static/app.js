@@ -152,6 +152,7 @@
     modalVersionSub: document.getElementById("modalVersionSub"),
     settingsThemeLight: document.getElementById("settingsThemeLight"),
     settingsThemeDark: document.getElementById("settingsThemeDark"),
+    settingsThemeAmoled: document.getElementById("settingsThemeAmoled"),
     modalFolderSection: document.getElementById("modalFolderSection"),
     modalFolderPath: document.getElementById("modalFolderPath"),
     modalOpenFolderBtn: document.getElementById("modalOpenFolderBtn"),
@@ -232,11 +233,14 @@
   window.__setActiveView = setActiveView;
 
   function getCurrentTheme() {
-    return document.documentElement.getAttribute("data-theme") === "light" ? "light" : "dark";
+    const attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "light" || attr === "amoled") return attr;
+    return "dark";
   }
 
   function applyTheme(theme, persistRemote) {
-    const normalized = theme === "light" ? "light" : "dark";
+    const normalized = theme === "light" ? "light" : (theme === "amoled" ? "amoled" : "dark");
+    const nativeDarkMode = normalized === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", normalized);
 
     if (els.settingsThemeLight) {
@@ -244,6 +248,12 @@
     }
     if (els.settingsThemeDark) {
       els.settingsThemeDark.classList.toggle("is-active", normalized === "dark");
+    }
+    if (els.settingsThemeAmoled) {
+      els.settingsThemeAmoled.classList.toggle("is-active", normalized === "amoled");
+    }
+    if (window.ExclaimPlayer && typeof window.ExclaimPlayer.onThemeChanged === "function") {
+      window.ExclaimPlayer.onThemeChanged(normalized);
     }
 
     try {
@@ -254,21 +264,21 @@
     if (
       hasDesktopBridge() &&
       typeof window.pywebview.api.set_window_theme === "function" &&
-      state.lastSyncedTheme !== normalized
+      state.lastSyncedTheme !== nativeDarkMode
     ) {
-      state.lastSyncedTheme = normalized;
-      window.pywebview.api.set_window_theme(normalized).catch(() => {});
+      state.lastSyncedTheme = nativeDarkMode;
+      window.pywebview.api.set_window_theme(nativeDarkMode).catch(() => {});
     }
     if (hasAndroidBridge() && typeof window.AndroidBridge.setSystemBarTheme === "function") {
       try {
-        window.AndroidBridge.setSystemBarTheme(normalized);
+        window.AndroidBridge.setSystemBarTheme(nativeDarkMode);
       } catch {
         // Ignore Android bridge error
       }
     }
     if (hasIOSBridge()) {
       try {
-        window.webkit.messageHandlers.iosBridge.postMessage({ action: "setTheme", theme: normalized });
+        window.webkit.messageHandlers.iosBridge.postMessage({ action: "setTheme", theme: nativeDarkMode });
       } catch {
         // Ignore iOS bridge error
       }
@@ -281,6 +291,8 @@
       }).catch(() => {});
     }
   }
+  window.__applyAppTheme = applyTheme;
+  window.__getAppTheme = getCurrentTheme;
 
   function loadLocalHistory() {
     try {
@@ -368,7 +380,7 @@
       const info = await resp.json();
       state.appInfo = info;
 
-      const version = info.version || "1.6.1";
+      const version = info.version || "1.7.0";
       const developer = info.developer || "Juan Corporation";
       els.footerCredit.textContent = `${info.name || "!Download"} v${version} · ${developer}`;
       els.modalVersionSub.textContent = `v${version} · ${developer}`;
@@ -1684,6 +1696,9 @@
   }
   if (els.settingsThemeDark) {
     els.settingsThemeDark.addEventListener("click", () => applyTheme("dark", true));
+  }
+  if (els.settingsThemeAmoled) {
+    els.settingsThemeAmoled.addEventListener("click", () => applyTheme("amoled", true));
   }
 
   // Form & tiles

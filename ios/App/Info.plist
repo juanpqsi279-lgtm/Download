@@ -35,6 +35,10 @@
     </dict>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>!Download puede guardar tus videos o audios descargados en tu fototeca o Archivos cuando los compartes.</string>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>audio</string>
+    </array>
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>

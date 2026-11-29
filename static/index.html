@@ -14,7 +14,7 @@
     (function () {
       try {
         var saved = localStorage.getItem("exclaim_download_theme");
-        var theme = saved === "light" || saved === "dark"
+        var theme = saved === "light" || saved === "dark" || saved === "amoled"
           ? saved
           : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
         document.documentElement.setAttribute("data-theme", theme);
@@ -629,12 +629,26 @@
 
                 <div class="player-utility-pills">
                   <button type="button" class="apple-secondary-pill" id="playerFavBtn" title="Marcar como favorita">♡ Favorita</button>
+                  <button type="button" class="apple-secondary-pill" id="playerLyricsBtn" title="Ver letra sincronizada">Letras</button>
                   <button type="button" class="apple-secondary-pill" id="playerSpeedBtn" title="Velocidad de reproducción">1.0x</button>
                   <button type="button" class="apple-secondary-pill" id="playerSleepBtn" title="Temporizador de apagado">Temporizador</button>
                   <button type="button" class="apple-secondary-pill" id="playerAbBtn" title="Bucle A-B entre dos puntos">Bucle A-B</button>
                   <button type="button" class="apple-secondary-pill" id="playerQueueBtn" title="Ver cola de reproducción">Cola</button>
+                  <button type="button" class="apple-secondary-pill" id="playerTrackInfoBtn" title="Información del archivo">Info</button>
                   <button type="button" class="apple-blue-pill" id="playerTagCurrentBtn" title="Aplicar metadatos a esta canción" hidden>Metadatos</button>
                 </div>
+              </div>
+
+              <!-- Apple Music Sing-style Synced Lyrics Drawer -->
+              <div class="player-lyrics-pane" id="playerLyricsPane" hidden>
+                <div class="lyrics-pane-head">
+                  <span class="lyrics-pane-status" id="lyricsStatus">Sin letra cargada</span>
+                  <div class="lyrics-pane-actions">
+                    <button type="button" class="apple-blue-pill" id="lyricsAutoBtn">Buscar letra</button>
+                    <button type="button" class="apple-secondary-pill" id="lyricsEditBtn">Editar / .lrc</button>
+                  </div>
+                </div>
+                <div class="lyrics-lines-box" id="lyricsLinesBox"></div>
               </div>
             </div>
           </section>
@@ -666,6 +680,8 @@
                 <div class="scope-pills" id="libraryViewPills">
                   <button type="button" class="apple-blue-pill" data-lib-view="tracks">Canciones</button>
                   <button type="button" class="apple-secondary-pill" data-lib-view="albums">Álbumes</button>
+                  <button type="button" class="apple-secondary-pill" data-lib-view="artists">Artistas</button>
+                  <button type="button" class="apple-secondary-pill" data-lib-view="genres">Géneros</button>
                   <button type="button" class="apple-secondary-pill" data-lib-view="folders">Carpetas</button>
                   <button type="button" class="apple-secondary-pill" data-lib-view="favorites">Favoritos</button>
                 </div>
@@ -703,6 +719,7 @@
                 <div class="playlist-detail-actions">
                   <button type="button" class="apple-blue-pill" id="playFolderAllBtn" hidden>Reproducir carpeta</button>
                   <button type="button" class="apple-secondary-pill" id="playFolderShuffleBtn" hidden>Aleatorio</button>
+                  <button type="button" class="apple-secondary-pill" id="batchTagFolderBtn" hidden>Etiquetar lote</button>
                 </div>
               </div>
               <div class="folder-cards-grid" id="folderCardsGrid"></div>
@@ -724,10 +741,53 @@
                   <div class="playlist-detail-actions">
                     <button type="button" class="apple-blue-pill" id="playAlbumAllBtn">Reproducir álbum</button>
                     <button type="button" class="apple-secondary-pill" id="playAlbumShuffleBtn">Aleatorio</button>
+                    <button type="button" class="apple-secondary-pill" id="batchTagAlbumBtn">Etiquetar álbum</button>
                   </div>
                 </div>
                 <div class="inset-group" id="albumTracksGroup">
                   <div class="inset-group-inner" id="albumTracksList"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Artists Browser -->
+            <div class="albums-shell" id="artistsBrowserView" hidden>
+              <div class="albums-cards-grid" id="artistsCardsGrid"></div>
+              <div class="album-detail-shell" id="artistDetailView" hidden>
+                <div class="apple-card album-detail-head">
+                  <button type="button" class="apple-secondary-pill" id="artistBackBtn">← Artistas</button>
+                  <div class="album-detail-meta">
+                    <h3 id="artistDetailTitle">Artista</h3>
+                    <span id="artistDetailSub"></span>
+                  </div>
+                  <div class="playlist-detail-actions">
+                    <button type="button" class="apple-blue-pill" id="playArtistAllBtn">Reproducir</button>
+                    <button type="button" class="apple-secondary-pill" id="playArtistShuffleBtn">Aleatorio</button>
+                  </div>
+                </div>
+                <div class="inset-group">
+                  <div class="inset-group-inner" id="artistTracksList"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Genres Browser -->
+            <div class="albums-shell" id="genresBrowserView" hidden>
+              <div class="genres-cards-grid" id="genresCardsGrid"></div>
+              <div class="album-detail-shell" id="genreDetailView" hidden>
+                <div class="apple-card album-detail-head">
+                  <button type="button" class="apple-secondary-pill" id="genreBackBtn">← Géneros</button>
+                  <div class="album-detail-meta">
+                    <h3 id="genreDetailTitle">Género</h3>
+                    <span id="genreDetailSub"></span>
+                  </div>
+                  <div class="playlist-detail-actions">
+                    <button type="button" class="apple-blue-pill" id="playGenreAllBtn">Reproducir</button>
+                    <button type="button" class="apple-secondary-pill" id="playGenreShuffleBtn">Aleatorio</button>
+                  </div>
+                </div>
+                <div class="inset-group">
+                  <div class="inset-group-inner" id="genreTracksList"></div>
                 </div>
               </div>
             </div>
@@ -749,8 +809,16 @@
             </div>
           </section>
 
-          <!-- SUB-TAB 2: LISTAS DE REPRODUCCIÓN (AUDIO & VIDEO) -->
+          <!-- SUB-TAB 2: LISTAS DE REPRODUCCIÓN (AUDIO & VIDEO + INTELIGENTES) -->
           <section class="player-subpanel" id="playerTabPlaylists" data-player-panel="playlists" hidden>
+            <div class="inset-section">
+              <div class="inset-section-header">
+                <span>Listas inteligentes</span>
+                <span class="inset-header-hint" id="listeningStatsSummary">0 reproducciones</span>
+              </div>
+              <div class="smart-playlists-grid" id="smartPlaylistsGrid"></div>
+            </div>
+
             <form class="apple-card playlist-creator-card" id="createPlaylistForm">
               <input type="text" id="newPlaylistName" class="apple-text-input" placeholder="Nombre de la nueva lista (ej. Favoritas o Clips)..." maxlength="80">
               <select id="newPlaylistKind" class="apple-select-pill" aria-label="Tipo de lista">
@@ -759,6 +827,8 @@
                 <option value="mixed">Mixta (Audio + Video)</option>
               </select>
               <button type="submit" class="apple-blue-pill" id="createPlaylistBtn">Crear lista</button>
+              <button type="button" class="apple-secondary-pill" id="importM3uBtn">Importar .m3u</button>
+              <input type="file" id="importM3uInput" accept=".m3u,.m3u8,text/plain" hidden>
             </form>
 
             <div class="inset-section" id="customPlaylistsSection">
@@ -774,6 +844,7 @@
                 <div class="playlist-detail-actions">
                   <button type="button" class="apple-blue-pill" id="playPlaylistAllBtn">Reproducir todo</button>
                   <button type="button" class="apple-secondary-pill" id="playPlaylistShuffleBtn">Aleatorio</button>
+                  <button type="button" class="apple-secondary-pill" id="exportPlaylistM3uBtn">Exportar .m3u</button>
                   <button type="button" class="apple-text-btn" id="renamePlaylistBtn">Renombrar</button>
                   <button type="button" class="apple-text-btn" id="deletePlaylistBtn">Eliminar</button>
                 </div>
@@ -831,6 +902,13 @@
                 </div>
                 <input type="range" id="eqPreampSlider" min="-12" max="12" step="0.5" value="0" aria-label="Preamp en decibelios">
               </div>
+              <div class="eq-preamp-row">
+                <div class="eq-preamp-label">
+                  <span>Balance estéreo (Izquierda / Derecha)</span>
+                  <strong id="eqBalanceVal">Centro</strong>
+                </div>
+                <input type="range" id="eqBalanceSlider" min="-1" max="1" step="0.05" value="0" aria-label="Balance estéreo">
+              </div>
               <div class="eq-bands-grid" id="eqBandsGrid"></div>
             </div>
 
@@ -881,6 +959,16 @@
           <section class="player-subpanel" id="playerTabCustomize" data-player-panel="customize" hidden>
             <div class="apple-card customize-card">
               <div class="customize-block">
+                <span class="customize-label">Tema de "Reproduciendo ahora"</span>
+                <div class="scope-pills" id="nowPlayingThemePills">
+                  <button type="button" class="apple-blue-pill" data-np-theme="glass">Liquid Glass</button>
+                  <button type="button" class="apple-secondary-pill" data-np-theme="immersive">Apple Inmersivo</button>
+                  <button type="button" class="apple-secondary-pill" data-np-theme="card">Tarjeta</button>
+                  <button type="button" class="apple-secondary-pill" data-np-theme="lyrics">Enfoque Letras</button>
+                </div>
+              </div>
+
+              <div class="customize-block">
                 <span class="customize-label">Color de acento del reproductor</span>
                 <div class="accent-swatches-row" id="playerAccentSwatches">
                   <button type="button" class="accent-swatch is-active" data-accent="#ff2d55" style="--swatch:#ff2d55" title="Rosa Music"></button>
@@ -904,6 +992,50 @@
             </div>
 
             <div class="inset-group">
+              <label class="inset-row switch-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Color dinámico desde la carátula</span>
+                  <span class="inset-row-sub">Adapta automáticamente el acento visual del reproductor a cada portada</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="prefDynamicColor">
+                  <span class="ios-slider"></span>
+                </span>
+              </label>
+
+              <label class="inset-row switch-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Modo AMOLED negro puro</span>
+                  <span class="inset-row-sub">Fondo 100% negro OLED en toda la interfaz</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="prefAmoledMode">
+                  <span class="ios-slider"></span>
+                </span>
+              </label>
+
+              <label class="inset-row switch-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Transición suave (Fade In / Fade Out)</span>
+                  <span class="inset-row-sub">Suaviza el inicio y la pausa de cada canción sin cortes bruscos</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="prefFadeSwitch" checked>
+                  <span class="ios-slider"></span>
+                </span>
+              </label>
+
+              <div class="inset-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Duración del desvanecimiento (Fade)</span>
+                </div>
+                <select id="prefFadeMsSelect" class="apple-select-pill" aria-label="Duración de Fade In Out">
+                  <option value="200">Rápido (200 ms)</option>
+                  <option value="450" selected>Suave (450 ms)</option>
+                  <option value="800">Cinematográfico (800 ms)</option>
+                </select>
+              </div>
+
               <label class="inset-row switch-row">
                 <div class="inset-row-main">
                   <span class="inset-row-title">Fondo ambiental con colores de la carátula</span>
@@ -958,7 +1090,7 @@
             <div class="settings-hero">
             <img src="/static/icon.png" alt="!Download" width="60" height="60">
             <h2>!Download</h2>
-            <p id="modalVersionSub">v1.6.1 · Juan Corporation</p>
+            <p id="modalVersionSub">v1.7.0 · Juan Corporation</p>
           </div>
 
           <div class="inset-section">
@@ -970,6 +1102,7 @@
                 <span class="segmented-thumb appearance-thumb" aria-hidden="true"></span>
                 <button type="button" class="segmented-btn" id="settingsThemeLight">Claro</button>
                 <button type="button" class="segmented-btn" id="settingsThemeDark">Oscuro</button>
+                <button type="button" class="segmented-btn" id="settingsThemeAmoled">AMOLED</button>
               </div>
             </div>
           </div>
@@ -1141,8 +1274,53 @@
       </div>
       <div class="inset-group queue-list-group" id="queueList"></div>
       <div class="modal-sheet-foot">
+        <button type="button" class="apple-blue-pill" id="saveQueueAsPlaylistBtn">Guardar como lista</button>
         <button type="button" class="apple-secondary-pill" id="clearQueueBtn">Limpiar cola</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Lyrics Editor & Auto-Search Sheet Modal -->
+  <div class="apple-modal-backdrop" id="lyricsModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal" role="dialog" aria-modal="true" aria-labelledby="lyricsModalTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="lyricsModalTitle">Letras y sincronización (.lrc)</h3>
+          <p class="modal-sheet-sub" id="lyricsModalSub"></p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeLyricsModalBtn" aria-label="Cerrar letras">✕</button>
+      </div>
+      <div class="meta-auto-box">
+        <div class="meta-auto-row">
+          <input type="text" id="lyricsSearchQuery" class="apple-text-input" placeholder="Buscar letra en LRCLIB (título y artista)...">
+          <button type="button" class="apple-blue-pill" id="lyricsSearchBtn">Buscar auto</button>
+        </div>
+        <div class="meta-auto-results" id="lyricsAutoResults" hidden></div>
+      </div>
+      <label class="meta-field">
+        <span>Letra (admite marcas de tiempo [mm:ss.xx] para sincronizar)</span>
+        <textarea id="lyricsEditorInput" class="apple-text-input lyrics-textarea" rows="8" placeholder="[00:12.34] Primera línea de la canción..."></textarea>
+      </label>
+      <div class="meta-status-msg" id="lyricsModalMsg" hidden></div>
+      <div class="modal-sheet-foot">
+        <label class="apple-secondary-pill meta-upload-label" for="lyricsLoadLrcInput">Cargar .lrc</label>
+        <input type="file" id="lyricsLoadLrcInput" accept=".lrc,.txt,text/plain" hidden>
+        <button type="button" class="apple-primary-cta compact-cta" id="saveLyricsBtn">Guardar letra</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Track Technical Details Modal -->
+  <div class="apple-modal-backdrop" id="trackInfoModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal modal-compact" role="dialog" aria-modal="true" aria-labelledby="trackInfoTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="trackInfoTitle">Detalles del archivo</h3>
+          <p class="modal-sheet-sub" id="trackInfoSub"></p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeTrackInfoBtn" aria-label="Cerrar detalles">✕</button>
+      </div>
+      <div class="specs-list" id="trackInfoGrid"></div>
     </div>
   </div>
 

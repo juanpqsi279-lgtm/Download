@@ -166,7 +166,7 @@ final class LocalHTTPServer {
 
         if method == "POST" && path == "/api/settings" {
             let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
-            if let theme = req["theme"] as? String, ["dark", "light", "system"].contains(theme) {
+            if let theme = req["theme"] as? String, ["dark", "light", "amoled", "system"].contains(theme) {
                 UserDefaults.standard.set(theme, forKey: "exclaim_theme")
             }
             let current = UserDefaults.standard.string(forKey: "exclaim_theme") ?? "dark"
@@ -431,6 +431,38 @@ final class LocalHTTPServer {
             } else {
                 sendJson(conn, status: 404, dict: ["detail": "Lista no encontrada."])
             }
+            return
+        }
+
+        if method == "GET" && path == "/api/library/lyrics" {
+            let targetPath = parseQueryParam(query, key: "path") ?? ""
+            sendJson(conn, status: 200, dict: library.getTrackLyrics(path: targetPath))
+            return
+        }
+
+        if method == "POST" && path == "/api/library/lyrics" {
+            let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            do {
+                let res = try library.saveTrackLyrics(
+                    path: (req["path"] as? String) ?? "",
+                    lyrics: (req["lyrics"] as? String) ?? ""
+                )
+                sendJson(conn, status: 200, dict: res)
+            } catch {
+                sendJson(conn, status: 400, dict: ["detail": error.localizedDescription])
+            }
+            return
+        }
+
+        if method == "POST" && path == "/api/library/lyrics/auto" {
+            let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let results = library.lookupLyricsOnline(
+                query: (req["query"] as? String) ?? "",
+                artist: (req["artist"] as? String) ?? "",
+                title: (req["title"] as? String) ?? "",
+                album: (req["album"] as? String) ?? ""
+            )
+            sendJson(conn, status: 200, dict: ["results": results])
             return
         }
 

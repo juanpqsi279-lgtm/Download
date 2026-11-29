@@ -69,6 +69,38 @@ html[data-theme="dark"] {
   --sheet-glass: rgba(18, 20, 26, 0.62);
 }
 
+html[data-theme="amoled"] {
+  color-scheme: dark;
+  --bg-desktop: #000000;
+  --bg-mobile: #000000;
+  --sidebar-bg: rgba(10, 10, 12, 0.92);
+  --topbar-bg: rgba(10, 10, 12, 0.85);
+  --surface-card: #0c0c0e;
+  --surface-grouped: #0c0c0e;
+  --surface-subtle: #17171a;
+  --surface-hover: rgba(255, 255, 255, 0.07);
+  --separator: rgba(255, 255, 255, 0.12);
+  --sidebar-border: rgba(255, 255, 255, 0.12);
+  --text-primary: #ffffff;
+  --text-secondary: #a1a1aa;
+  --text-tertiary: #6e6e73;
+  --apple-blue: #0a84ff;
+  --apple-blue-hover: #3399ff;
+  --apple-green: #30d158;
+  --apple-red: #ff453a;
+  --apple-orange: #ff9f0a;
+  --apple-indigo: #5e5ce6;
+  --segmented-bg: rgba(118, 118, 128, 0.22);
+  --segmented-thumb: #242428;
+  --capsule-bg: rgba(14, 14, 18, 0.84);
+  --capsule-border: rgba(255, 255, 255, 0.14);
+  --capsule-rim: rgba(255, 255, 255, 0.2);
+  --card-shadow: 0 0 0 1px rgba(255, 255, 255, 0.06), 0 12px 32px rgba(0, 0, 0, 0.7);
+  --capsule-shadow: 0 16px 40px rgba(0, 0, 0, 0.78), 0 2px 10px rgba(0, 0, 0, 0.55);
+  --composer-glow: 0 0 0 1px rgba(10, 132, 255, 0.34), 0 12px 36px rgba(10, 132, 255, 0.15);
+  --sheet-glass: rgba(8, 8, 10, 0.78);
+}
+
 *,
 *::before,
 *::after {
@@ -1566,12 +1598,21 @@ button.inset-row:hover {
   padding: 10px;
 }
 
+.appearance-segmented {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .appearance-segmented .appearance-thumb {
+  width: calc((100% - 6px) / 3);
   transform: translateX(100%);
 }
 
 html[data-theme="light"] .appearance-segmented .appearance-thumb {
   transform: translateX(0%);
+}
+
+html[data-theme="amoled"] .appearance-segmented .appearance-thumb {
+  transform: translateX(200%);
 }
 
 .settings-row-actions {
@@ -2942,4 +2983,171 @@ html[data-theme="light"] .player-ambient-bg {
 .queue-list-group {
   max-height: 360px;
   overflow-y: auto;
+}
+
+/* =====================================================================
+   OTO-PARITY IN APPLE LIQUID GLASS: NOW PLAYING THEMES, LYRICS, ARTISTS & STATS
+   ===================================================================== */
+.player-stage-card[data-stage-theme="immersive"] .player-ambient-bg {
+  opacity: 0.72;
+  filter: blur(54px) saturate(210%) brightness(0.55);
+}
+
+.player-stage-card[data-stage-theme="immersive"] .player-audio-wrap {
+  flex-direction: column;
+  text-align: center;
+}
+
+.player-stage-card[data-stage-theme="immersive"] .player-art-frame {
+  width: 176px;
+  height: 176px;
+  border-radius: 26px;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.45);
+}
+
+.player-stage-card[data-stage-theme="immersive"] .player-badges-row {
+  justify-content: center;
+}
+
+.player-stage-card[data-stage-theme="card"] {
+  background: linear-gradient(155deg, color-mix(in srgb, var(--player-accent) 16%, var(--surface-card)), var(--surface-card) 68%);
+  border: 1.5px solid color-mix(in srgb, var(--player-accent) 36%, var(--separator));
+}
+
+.player-stage-card[data-stage-theme="card"] .player-art-frame {
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--player-accent) 45%, transparent);
+}
+
+.player-stage-card[data-stage-theme="lyrics"] .player-art-frame {
+  width: 68px;
+  height: 68px;
+  border-radius: 14px;
+}
+
+.player-stage-card[data-stage-theme="lyrics"] .player-visualizer {
+  display: none;
+}
+
+/* Apple Music Sing Synced Lyrics Drawer */
+.player-lyrics-pane {
+  margin-top: 6px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--surface-subtle) 78%, transparent);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lyrics-pane-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lyrics-pane-status {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.lyrics-pane-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.lyrics-lines-box {
+  max-height: 230px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 2px;
+  scroll-behavior: smooth;
+}
+
+.lyrics-line-btn {
+  text-align: left;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 0.94rem;
+  font-weight: 600;
+  line-height: 1.38;
+  color: var(--text-secondary);
+  opacity: 0.62;
+  transition: opacity 0.22s ease, transform 0.22s var(--spring), color 0.2s ease, background-color 0.2s ease;
+}
+
+.lyrics-line-btn.is-active {
+  color: var(--text-primary);
+  opacity: 1;
+  font-size: 1.04rem;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--player-accent) 18%, transparent);
+  transform: scale(1.015);
+}
+
+.lyrics-plain-text {
+  margin: 0;
+  font-family: inherit;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  color: var(--text-primary);
+}
+
+.lyrics-textarea {
+  width: 100%;
+  resize: vertical;
+  min-height: 180px;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.8rem;
+  line-height: 1.5;
+}
+
+/* Circular Artist Cards, Genres & Smart Playlists */
+.album-card.is-artist .album-card-art {
+  border-radius: 50%;
+}
+
+.genres-cards-grid,
+.smart-playlists-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 10px;
+}
+
+.smart-pl-card {
+  padding: 13px 14px;
+  border-radius: 16px;
+  background: var(--surface-card);
+  border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  text-align: left;
+}
+
+.smart-pl-card:hover {
+  border-color: var(--player-accent);
+}
+
+.smart-pl-card strong {
+  font-size: 0.88rem;
+}
+
+.smart-pl-card span {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.smart-pl-icon {
+  font-size: 1.15rem;
+  color: var(--player-accent);
 }

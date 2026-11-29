@@ -1,3 +1,5 @@
+import AVFoundation
+import MediaPlayer
 import UIKit
 import WebKit
 
@@ -50,6 +52,42 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptM
         if let url = URL(string: "http://127.0.0.1:\(serverPort)/") {
             webView.load(URLRequest(url: url))
         }
+        setupAudioSessionAndRemoteCommands()
+    }
+
+    private func setupAudioSessionAndRemoteCommands() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.addTarget { [weak self] _ in
+            self?.sendRemoteCommand("play")
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            self?.sendRemoteCommand("pause")
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            self?.sendRemoteCommand("toggle")
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            self?.sendRemoteCommand("next")
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            self?.sendRemoteCommand("prev")
+            return .success
+        }
+    }
+
+    private func sendRemoteCommand(_ cmd: String) {
+        DispatchQueue.main.async { [weak self] in
+            self?.webView?.evaluateJavaScript(
+                "if (window.ExclaimPlayer && window.ExclaimPlayer.handleRemoteCommand) { window.ExclaimPlayer.handleRemoteCommand('\(cmd)'); }",
+                completionHandler: nil
+            )
+        }
     }
 
     func presentShareSheet(for url: URL) {
@@ -73,6 +111,20 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptM
         } else if action == "openExternalUrl", let raw = body["url"] as? String, let url = URL(string: raw),
                   url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https" {
             UIApplication.shared.open(url)
+        } else if action == "updateNowPlaying" {
+            var info: [String: Any] = [:]
+            info[MPMediaItemPropertyTitle] = (body["title"] as? String) ?? "!Download"
+            info[MPMediaItemPropertyArtist] = (body["artist"] as? String) ?? "Juan Corporation"
+            info[MPMediaItemPropertyAlbumTitle] = (body["album"] as? String) ?? ""
+            if let dur = body["duration"] as? Double, dur > 0 {
+                info[MPMediaItemPropertyPlaybackDuration] = dur
+            }
+            if let elapsed = body["elapsed"] as? Double {
+                info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+            }
+            let isPlaying = (body["isPlaying"] as? Bool) ?? false
+            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         }
     }
 

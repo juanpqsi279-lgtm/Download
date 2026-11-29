@@ -30,6 +30,7 @@ import java.lang.ref.WeakReference
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private var mediaNotifier: MediaNotificationManager? = null
     private var pageLoaded = false
     private var pendingSharedUrl: String? = null
     private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
@@ -143,6 +144,12 @@ class MainActivity : AppCompatActivity() {
 
         extractShareIntentUrl(intent)
         val serverPort = DownloadApp.instance.localServer.port
+        mediaNotifier = MediaNotificationManager(this) { cmd ->
+            val quoted = JSONObject.quote(cmd)
+            webView.post {
+                webView.evaluateJavascript("if (window.ExclaimPlayer && window.ExclaimPlayer.handleRemoteCommand) { window.ExclaimPlayer.handleRemoteCommand($quoted); }", null)
+            }
+        }
         webView.loadUrl("http://127.0.0.1:$serverPort/")
         requestStartupPermissionsIfNeeded()
     }
@@ -167,6 +174,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mediaNotifier?.release()
+        mediaNotifier = null
         if (currentActivity?.get() === this) {
             currentActivity = null
         }
@@ -270,6 +279,22 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun openExternalUrl(url: String) {
             openExternal(url)
+        }
+
+        @JavascriptInterface
+        fun updatePlaybackNotification(
+            title: String,
+            artist: String,
+            album: String,
+            isPlaying: Boolean,
+            trackPath: String,
+        ) {
+            mediaNotifier?.updateNotification(title, artist, album, isPlaying, trackPath)
+        }
+
+        @JavascriptInterface
+        fun clearPlaybackNotification() {
+            mediaNotifier?.clear()
         }
 
         @JavascriptInterface

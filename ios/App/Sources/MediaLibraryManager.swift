@@ -42,6 +42,12 @@ final class MediaLibraryManager {
         return dir
     }
 
+    private func lyricsDir() -> URL {
+        let dir = DownloadManagerEngine.documentsDownloadDir().appendingPathComponent(".lyrics", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
     private func playlistsFileURL() -> URL {
         DownloadManagerEngine.documentsDownloadDir().appendingPathComponent(".playlists.json")
     }
@@ -495,6 +501,97 @@ final class MediaLibraryManager {
         guard filtered.count != all.count else { return false }
         savePlaylistsUnsafe(filtered)
         return true
+    }
+
+    private func isSyncedLrc(_ text: String) -> Bool {
+        text.range(of: #"\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]"#, options: .regularExpression) != nil
+    }
+
+    func getTrackLyrics(path: String) -> [String: Any] {
+        guard let fileURL = resolveAllowedFile(path) else {
+            return ["found": false, "synced": false, "lyrics": "", "source": "none"]
+        }
+        let adjacent = fileURL.deletingPathExtension().appendingPathExtension("lrc")
+        if let raw = try? String(contentsOf: adjacent, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return ["found": true, "synced": isSyncedLrc(trimmed), "lyrics": trimmed, "source": "local_lrc"]
+            }
+        }
+        let sidecar = lyricsDir().appendingPathComponent("\(stableHashKey(fileURL.path)).lrc")
+        if let raw = try? String(contentsOf: sidecar, encoding: .utf8) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return ["found": true, "synced": isSyncedLrc(trimmed), "lyrics": trimmed, "source": "saved"]
+            }
+        }
+        return ["found": false, "synced": false, "lyrics": "", "source": "none"]
+    }
+
+    func saveTrackLyrics(path: String, lyrics: String) throws -> [String: Any] {
+        guard let fileURL = resolveAllowedFile(path) else {
+            throw MediaValidationError.message("Archivo no encontrado o fuera de permisos.")
+        }
+        let cleaned = lyrics.replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let sidecar = lyricsDir().appendingPathComponent("\(stableHashKey(fileURL.path)).lrc")
+        if cleaned.isEmpty {
+            try? FileManager.default.removeItem(at: sidecar)
+            return ["found": false, "synced": false, "lyrics": "", "source": "none"]
+        }
+        try cleaned.write(to: sidecar, atomically: true, encoding: .utf8)
+        return ["found": true, "synced": isSyncedLrc(cleaned), "lyrics": cleaned, "source": "saved"]
+    }
+
+    func lookupLyricsOnline(query: String, artist: String, title: String, album: String) -> [[String: Any]] {
+        let cleanTitle = cleanTrackQuery(title.isEmpty ? query : title)
+        let cleanArtist = artist.trimmingCharacters(in: .whitespaces)
+        var components = URLComponents(string: "https://lrclib.net/api/search")
+        var qItems: [URLQueryItem] = []
+        if !cleanArtist.isEmpty && !cleanTitle.isEmpty {
+            qItems.append(URLQueryItem(name: "track_name", value: cleanTitle))
+            qItems.append(URLQueryItem(name: "artist_name", value: cleanArtist))
+        } else if !cleanTitle.isEmpty {
+            qItems.append(URLQueryItem(name: "q", value: cleanTitle))
+        } else {
+            return []
+        }
+        if !album.trimmingCharacters(in: .whitespaces).isEmpty {
+            qItems.append(URLQueryItem(name: "album_name", value: album.trimmingCharacters(in: .whitespaces)))
+        }
+        components?.queryItems = qItems
+        guard let url = components?.url else { return [] }
+
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.setValue("!Download/1.7.0", forHTTPHeaderField: "User-Agent")
+        let sem = DispatchSemaphore(value: 0)
+        var out: [[String: Any]] = []
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            defer { sem.signal() }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code), let data,
+                  let items = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return }
+            var syncedList: [[String: Any]] = []
+            var plainList: [[String: Any]] = []
+            for entry in items.prefix(10) {
+                let synced = (entry["syncedLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let plain = (entry["plainLyrics"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if synced.isEmpty && plain.isEmpty { continue }
+                let row: [String: Any] = [
+                    "id": entry["id"] ?? 0,
+                    "title": ((entry["trackName"] as? String) ?? (entry["name"] as? String) ?? "").trimmingCharacters(in: .whitespaces),
+                    "artist": (entry["artistName"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "",
+                    "album": (entry["albumName"] as? String)?.trimmingCharacters(in: .whitespaces) ?? "",
+                    "duration": entry["duration"] ?? NSNull(),
+                    "synced_lyrics": synced,
+                    "plain_lyrics": plain,
+                    "has_synced": !synced.isEmpty,
+                ]
+                if !synced.isEmpty { syncedList.append(row) } else { plainList.append(row) }
+            }
+            out = Array((syncedList + plainList).prefix(6))
+        }.resume()
+        sem.wait()
+        return out
     }
 
     private func loadPlaylistsUnsafe() -> [[String: Any]] {

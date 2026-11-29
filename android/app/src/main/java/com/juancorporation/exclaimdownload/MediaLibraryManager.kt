@@ -121,6 +121,7 @@ class MediaLibraryManager(private val app: DownloadApp) {
     private val playlistsFile = File(app.filesDir, "playlists.json")
     private val importedDir = File(app.filesDir, "imported_media").apply { mkdirs() }
     private val coversDir = File(app.filesDir, "covers").apply { mkdirs() }
+    private val lyricsDir = File(app.filesDir, "lyrics").apply { mkdirs() }
 
     private fun sidecarKey(id: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(id.toByteArray(StandardCharsets.UTF_8))
@@ -613,6 +614,103 @@ class MediaLibraryManager(private val app: DownloadApp) {
         }
         if (removed) savePlaylistsArray(next)
         return@synchronized removed
+    }
+
+    private fun isSyncedLrc(text: String): Boolean =
+        Regex("""\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]""").containsMatchIn(text)
+
+    fun getTrackLyrics(path: String): JSONObject {
+        val src = resolveByPath(path) ?: return JSONObject()
+            .put("found", false).put("synced", false).put("lyrics", "").put("source", "none")
+        var text = ""
+        var source = "none"
+        src.file?.let { f ->
+            val adj = File(f.parentFile, "${f.nameWithoutExtension}.lrc")
+            if (adj.isFile) {
+                val raw = runCatching { adj.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+                if (raw.isNotEmpty()) {
+                    text = raw
+                    source = "local_lrc"
+                }
+            }
+        }
+        if (text.isEmpty()) {
+            val sidecar = File(lyricsDir, "${sidecarKey(src.id)}.lrc")
+            if (sidecar.isFile) {
+                val raw = runCatching { sidecar.readText(StandardCharsets.UTF_8).trim() }.getOrDefault("")
+                if (raw.isNotEmpty()) {
+                    text = raw
+                    source = "saved"
+                }
+            }
+        }
+        return JSONObject()
+            .put("found", text.isNotEmpty())
+            .put("synced", text.isNotEmpty() && isSyncedLrc(text))
+            .put("lyrics", text)
+            .put("source", source)
+    }
+
+    fun saveTrackLyrics(path: String, lyrics: String): JSONObject {
+        val src = resolveByPath(path) ?: throw IllegalArgumentException("Archivo no encontrado.")
+        val cleaned = lyrics.replace("\r\n", "\n").trim()
+        val sidecar = File(lyricsDir, "${sidecarKey(src.id)}.lrc")
+        if (cleaned.isEmpty()) {
+            sidecar.delete()
+            return JSONObject().put("found", false).put("synced", false).put("lyrics", "").put("source", "none")
+        }
+        lyricsDir.mkdirs()
+        sidecar.writeText(cleaned, StandardCharsets.UTF_8)
+        return JSONObject()
+            .put("found", true)
+            .put("synced", isSyncedLrc(cleaned))
+            .put("lyrics", cleaned)
+            .put("source", "saved")
+    }
+
+    fun lookupLyricsOnline(query: String, artist: String, title: String, album: String): JSONArray {
+        val cleanTitle = cleanTrackQuery(title.ifBlank { query })
+        val cleanArtist = artist.trim()
+        val qs = if (cleanArtist.isNotEmpty() && cleanTitle.isNotEmpty()) {
+            "track_name=${URLEncoder.encode(cleanTitle, "UTF-8")}&artist_name=${URLEncoder.encode(cleanArtist, "UTF-8")}"
+        } else if (cleanTitle.isNotEmpty()) {
+            "q=${URLEncoder.encode(cleanTitle, "UTF-8")}"
+        } else {
+            return JSONArray()
+        }
+        val extraAlbum = if (album.isNotBlank()) "&album_name=${URLEncoder.encode(album.trim(), "UTF-8")}" else ""
+        val url = URL("https://lrclib.net/api/search?$qs$extraAlbum")
+        val conn = (url.openConnection() as HttpURLConnection).apply {
+            connectTimeout = 10_000
+            readTimeout = 10_000
+            setRequestProperty("User-Agent", "!Download/1.7.0")
+        }
+        if (conn.responseCode !in 200..299) {
+            throw IOException("LRCLIB HTTP ${conn.responseCode}")
+        }
+        val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        val rawArr = JSONArray(body)
+        val syncedList = mutableListOf<JSONObject>()
+        val plainList = mutableListOf<JSONObject>()
+        for (i in 0 until minOf(rawArr.length(), 10)) {
+            val entry = rawArr.optJSONObject(i) ?: continue
+            val synced = entry.optString("syncedLyrics", "").trim()
+            val plain = entry.optString("plainLyrics", "").trim()
+            if (synced.isEmpty() && plain.isEmpty()) continue
+            val item = JSONObject()
+                .put("id", entry.optLong("id", 0L))
+                .put("title", entry.optString("trackName", entry.optString("name", "")).trim())
+                .put("artist", entry.optString("artistName", "").trim())
+                .put("album", entry.optString("albumName", "").trim())
+                .put("duration", entry.opt("duration") ?: JSONObject.NULL)
+                .put("synced_lyrics", synced)
+                .put("plain_lyrics", plain)
+                .put("has_synced", synced.isNotEmpty())
+            if (synced.isNotEmpty()) syncedList.add(item) else plainList.add(item)
+        }
+        val out = JSONArray()
+        (syncedList + plainList).take(6).forEach { out.put(it) }
+        return out
     }
 
     private fun savePlaylistsArray(arr: JSONArray) {
