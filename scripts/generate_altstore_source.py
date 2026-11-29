@@ -1,4 +1,4 @@
-"""Generate and update altstore-source.json for AltStore / SideStore automatic updates."""
+"""Generate and update altstore-source.json and release notes for AltStore / SideStore & GitHub Releases."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ APP_NAME = "!Download"
 DEVELOPER_NAME = "Juan Corporation"
 TINT_COLOR = "#0A84FF"
 MIN_IOS_VERSION = "15.0"
+DEFAULT_RELEASE_NOTES_PATH = Path(__file__).resolve().with_name("release_notes.json")
 
 
 def _parse_semver(ver: str) -> tuple[int, ...]:
@@ -25,6 +26,29 @@ def _parse_semver(ver: str) -> tuple[int, ...]:
     return tuple(parts)
 
 
+def load_release_notes_catalog(catalog_path: Path | None = None) -> dict[str, dict[str, str]]:
+    """Load user-facing release titles, summaries, and Markdown bodies keyed by version."""
+    target = catalog_path or DEFAULT_RELEASE_NOTES_PATH
+    if not target.is_file():
+        return {}
+    try:
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        catalog: dict[str, dict[str, str]] = {}
+        for ver, entry in raw.items():
+            if isinstance(entry, dict):
+                key = str(ver).strip().lstrip("vV")
+                catalog[key] = {
+                    "title": str(entry.get("title") or "").strip(),
+                    "summary": str(entry.get("summary") or "").strip(),
+                    "body": str(entry.get("body") or "").strip(),
+                }
+        return catalog
+    except Exception:
+        return {}
+
+
 def build_altstore_source(
     version: str,
     ipa_size: int = 0,
@@ -32,14 +56,17 @@ def build_altstore_source(
     existing_data: dict[str, Any] | None = None,
     repo: str = DEFAULT_REPO,
     release_date: str | None = None,
+    catalog: dict[str, dict[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Build or update an AltStore/SideStore source manifest preserving previous versions."""
     clean_ver = version.strip().lstrip("vV")
     tag = f"v{clean_ver}"
     iso_date = release_date or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    notes_text = (release_notes or "").strip() or (
-        f"!Download {tag}: descarga de video/audio, playlists, reproductor nativo con "
-        "ecualizador de 10 bandas, editor de metadatos y listas personalizadas."
+    notes_catalog = catalog if catalog is not None else load_release_notes_catalog()
+    catalog_entry = notes_catalog.get(clean_ver, {})
+    notes_text = (release_notes or "").strip() or catalog_entry.get("summary") or (
+        f"!Download {tag}: descarga de video y música, listas inteligentes, reproductor integrado "
+        "con letras sincronizadas, ecualizador de 10 bandas y editor de metadatos."
     )
 
     existing_versions: list[dict[str, Any]] = []
@@ -54,7 +81,10 @@ def build_altstore_source(
     for entry in existing_versions:
         ver_key = str(entry["version"]).strip().lstrip("vV")
         if ver_key:
-            versions_by_ver[ver_key] = dict(entry, version=ver_key)
+            updated_entry = dict(entry, version=ver_key)
+            if ver_key in notes_catalog and notes_catalog[ver_key].get("summary"):
+                updated_entry["localizedDescription"] = notes_catalog[ver_key]["summary"]
+            versions_by_ver[ver_key] = updated_entry
 
     versions_by_ver[clean_ver] = {
         "version": clean_ver,
@@ -76,11 +106,11 @@ def build_altstore_source(
 
     return {
         "name": f"{APP_NAME} · {DEVELOPER_NAME}",
-        "subtitle": "Descargador multimedia y reproductor Liquid Glass",
+        "subtitle": "Descargador multimedia y reproductor de música y video",
         "description": (
             "Fuente oficial de !Download para SideStore y AltStore. "
             "Descarga videos hasta 8K, música en alta calidad, playlists completas y "
-            "reproduce tus archivos con ecualizador de 10 bandas y editor de metadatos."
+            "reproduce tus archivos con letras sincronizadas, ecualizador de 10 bandas y editor de metadatos."
         ),
         "iconURL": icon_url,
         "website": website_url,
@@ -91,12 +121,11 @@ def build_altstore_source(
                 "name": APP_NAME,
                 "bundleIdentifier": BUNDLE_ID,
                 "developerName": DEVELOPER_NAME,
-                "subtitle": "Video, audio, playlists y reproductor con EQ",
+                "subtitle": "Video, música, playlists y reproductor con EQ",
                 "localizedDescription": (
-                    "Descarga video hasta 8K o extrae audio en M4A/MP3 desde más de 1,000 sitios "
-                    "con estética Apple Liquid Glass. Incluye gestor de playlists, reproductor "
-                    "nativo de audio y video con ecualizador de 10 bandas, guía de ecualización "
-                    "y editor manual o automático de metadatos y carátulas."
+                    "Descarga video hasta 8K o extrae audio en M4A/MP3/FLAC desde más de 1,000 sitios. "
+                    "Incluye gestor de playlists, reproductor nativo de música y video con pantalla de Inicio, "
+                    "cuadrícula 16:9, letras sincronizadas, ecualizador de 10 bandas y editor de metadatos y carátulas."
                 ),
                 "iconURL": icon_url,
                 "tintColor": TINT_COLOR,
@@ -119,13 +148,16 @@ def build_altstore_source(
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Generate AltStore/SideStore source JSON.")
-    parser.add_argument("--tag", required=True, help="Release tag or version (e.g. v1.6.0)")
+    parser.add_argument("--tag", required=True, help="Release tag or version (e.g. v1.7.2)")
     parser.add_argument("--ipa", help="Path to the packaged .ipa file to measure exact byte size")
     parser.add_argument("--size", type=int, default=0, help="Fallback .ipa size in bytes")
     parser.add_argument("--notes", default="", help="Release notes text")
     parser.add_argument("--existing", help="Existing altstore-source.json to preserve previous versions")
     parser.add_argument("--output", required=True, help="Output JSON path")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo")
+    parser.add_argument("--catalog", help="Path to release_notes.json catalog")
+    parser.add_argument("--write-body", help="Optional path to write Markdown release body for --tag")
+    parser.add_argument("--write-title", help="Optional path to write release title for --tag")
     args = parser.parse_args()
 
     ipa_size = args.size
@@ -143,16 +175,34 @@ def main() -> int:
             except Exception:
                 existing_data = None
 
+    catalog = load_release_notes_catalog(Path(args.catalog) if args.catalog else None)
+    clean_ver = args.tag.strip().lstrip("vV")
+
     manifest = build_altstore_source(
         version=args.tag,
         ipa_size=ipa_size,
         release_notes=args.notes,
         existing_data=existing_data,
         repo=args.repo,
+        catalog=catalog,
     )
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    entry = catalog.get(clean_ver, {})
+    if args.write_body:
+        body_path = Path(args.write_body)
+        body_path.parent.mkdir(parents=True, exist_ok=True)
+        body_text = entry.get("body") or manifest["apps"][0]["versions"][0]["localizedDescription"]
+        body_path.write_text(body_text + "\n", encoding="utf-8")
+
+    if args.write_title:
+        title_path = Path(args.write_title)
+        title_path.parent.mkdir(parents=True, exist_ok=True)
+        title_text = entry.get("title") or f"!Download v{clean_ver}"
+        title_path.write_text(title_text + "\n", encoding="utf-8")
+
     print(f"Generated {out_path} (version={manifest['apps'][0]['versions'][0]['version']}, size={ipa_size})")
     return 0
 

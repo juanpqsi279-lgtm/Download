@@ -14,7 +14,7 @@ from typing import Any
 
 APP_NAME = "!Download"
 APP_DEVELOPER = "Juan Corporation"
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.7.2"
 GITHUB_REPO = os.getenv("DOWNLOAD_GITHUB_REPO", "juanpqsi279-lgtm/Download")
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))

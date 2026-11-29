@@ -723,13 +723,13 @@ def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monk
     assert config.can_self_update() is True
 
     assets = [
-        {"name": "Download-Setup-v1.7.1.exe", "browser_download_url": "https://github.com/a/setup.exe"},
-        {"name": "Download-Portable-v1.7.1.zip", "browser_download_url": "https://github.com/a/portable.zip"},
-        {"name": "Download-Portable-v1.7.1-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/a/linux.tar.gz"},
+        {"name": "Download-Setup-v1.7.2.exe", "browser_download_url": "https://github.com/a/setup.exe"},
+        {"name": "Download-Portable-v1.7.2.zip", "browser_download_url": "https://github.com/a/portable.zip"},
+        {"name": "Download-Portable-v1.7.2-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/a/linux.tar.gz"},
     ]
     monkeypatch.setattr(updater, "IS_MANAGED_WINDOWS_RUNTIME", True)
     picked_zip = updater._pick_release_asset(assets, platform_name="win32")
-    assert picked_zip is not None and picked_zip["name"] == "Download-Portable-v1.7.1.zip"
+    assert picked_zip is not None and picked_zip["name"] == "Download-Portable-v1.7.2.zip"
 
     # Safe zip extraction rejects zip-slip paths
     bad_zip = tmp_path / "bad.zip"
@@ -742,10 +742,10 @@ def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monk
         pass
 
     # Valid zip generates PowerShell apply_update.ps1 targeting runtime\pythonw.exe
-    good_zip = tmp_path / "Download-Portable-v1.7.1.zip"
+    good_zip = tmp_path / "Download-Portable-v1.7.2.zip"
     with zipfile.ZipFile(good_zip, "w") as zf:
         zf.writestr("!Download/desktop_main.py", "# desktop")
-        zf.writestr("!Download/app/config.py", 'APP_VERSION = "1.7.1"\n')
+        zf.writestr("!Download/app/config.py", 'APP_VERSION = "1.7.2"\n')
 
     updates_dir = tmp_path / "updates"
     updates_dir.mkdir()
@@ -764,6 +764,82 @@ def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monk
     assert "runtime\\pythonw.exe" in ps_text
     assert "desktop_main.py" in ps_text
     assert spawned and spawned[0][0] == "powershell.exe" and str(ps_script) in spawned[0]
+
+
+def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> None:
+    import json
+    import subprocess
+    import sys
+
+    assert APP_VERSION == "1.7.2"
+    root = Path(__file__).resolve().parent.parent
+
+    html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
+    for required_id in (
+        'id="nowPlayingSheet"',
+        'id="playerNavStrip"',
+        'id="playerTabHome"',
+        'id="playerTabVideos"',
+        'id="videosCinemaGrid"',
+        'id="trackActionSheet"',
+        'id="whatsNewModal"',
+        'id="openWhatsNewBtn"',
+        'id="videoFitBtn"',
+    ):
+        assert required_id in html_text, f"Missing {required_id} in index.html"
+
+    app_js = (root / "static" / "app.js").read_text(encoding="utf-8")
+    assert "exclaim_download_whats_new_seen_version" in app_js
+
+    notes_path = root / "scripts" / "release_notes.json"
+    notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
+    expected_versions = ["1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    for ver in expected_versions:
+        assert ver in notes_data, f"Missing {ver} in release_notes.json"
+        assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
+        for field in ("title", "summary", "body"):
+            val = notes_data[ver][field]
+            assert val.strip(), f"Empty {field} for {ver}"
+            assert "oto music" not in val.lower()
+            assert "liquid glass" not in val.lower()
+
+    altstore_text = (root / "altstore-source.json").read_text(encoding="utf-8")
+    altstore_json = json.loads(altstore_text)
+    assert "oto music" not in altstore_text.lower()
+    assert "liquid glass" not in altstore_text.lower()
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+
+    out_json = tmp_path / "altstore.json"
+    out_body = tmp_path / "body.md"
+    out_title = tmp_path / "title.txt"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts" / "generate_altstore_source.py"),
+            "--tag",
+            "v1.7.2",
+            "--size",
+            "123456",
+            "--existing",
+            str(root / "altstore-source.json"),
+            "--output",
+            str(out_json),
+            "--write-body",
+            str(out_body),
+            "--write-title",
+            str(out_title),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+    generated = json.loads(out_json.read_text(encoding="utf-8"))
+    assert generated["apps"][0]["versions"][0]["version"] == "1.7.2"
+    assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
+    assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
+    assert "1.7.2" in out_title.read_text(encoding="utf-8")
+    assert "1.7.2" in out_body.read_text(encoding="utf-8")
 
 
 

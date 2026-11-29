@@ -53,7 +53,7 @@ jobs:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.7.1" }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.7.2" }
           .\scripts\build_windows_bundle.ps1 -Tag $tag
 
           if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
@@ -175,8 +175,8 @@ jobs:
 
       - name: Package Android APK artifacts
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.7.1}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.7.1"; fi
+          TAG="${GITHUB_REF_NAME:-v1.7.2}"
+          if [[ "$TAG" != v* ]]; then TAG="v1.7.2"; fi
           mkdir -p dist
           ARM64_APK=$(find android/app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           UNIV_APK=$(find android/app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
@@ -229,8 +229,8 @@ jobs:
 
       - name: Package .ipa archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.7.1}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.7.1"; fi
+          TAG="${GITHUB_REF_NAME:-v1.7.2}"
+          if [[ "$TAG" != v* ]]; then TAG="v1.7.2"; fi
           APP_BUNDLE="ios/build/DerivedData/Build/Products/Release-iphoneos/ExclaimDownload.app"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "Missing ExclaimDownload.app"
@@ -267,7 +267,7 @@ jobs:
           pattern: "*-dist"
           merge-multiple: true
 
-      - name: Generate SideStore / AltStore source JSON
+      - name: Generate SideStore / AltStore source JSON & Release Notes
         run: |
           TAG="${GITHUB_REF_NAME}"
           IPA_PATH="release-assets/Download-${TAG}-ios.ipa"
@@ -275,11 +275,16 @@ jobs:
             --tag "$TAG" \
             --ipa "$IPA_PATH" \
             --existing altstore-source.json \
-            --output release-assets/altstore-source.json
+            --output release-assets/altstore-source.json \
+            --write-body release-body.md \
+            --write-title release-title.txt
+          echo "RELEASE_TITLE=$(cat release-title.txt)" >> "$GITHUB_ENV"
           ls -lh release-assets/altstore-source.json
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: ${{ env.RELEASE_TITLE }}
+          body_path: release-body.md
+          generate_release_notes: false
           files: release-assets/*

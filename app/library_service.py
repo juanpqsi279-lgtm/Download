@@ -645,7 +645,29 @@ def extract_embedded_cover(path: Path) -> tuple[bytes, str] | None:
     ffmpeg = resolve_binary("ffmpeg")
     cover_result: tuple[bytes, str] | None = None
     if ffmpeg:
-        cmd = [
+        is_video = resolved.suffix.lower() in VIDEO_EXTS
+        candidates_cmds: list[list[str]] = []
+        if is_video:
+            candidates_cmds.append([
+                ffmpeg,
+                "-v",
+                "error",
+                "-ss",
+                "1",
+                "-i",
+                str(resolved),
+                "-an",
+                "-vcodec",
+                "mjpeg",
+                "-vf",
+                "scale=640:-2",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-",
+            ])
+        candidates_cmds.append([
             ffmpeg,
             "-v",
             "error",
@@ -659,13 +681,15 @@ def extract_embedded_cover(path: Path) -> tuple[bytes, str] | None:
             "-f",
             "image2pipe",
             "-",
-        ]
-        try:
-            proc = subprocess.run(cmd, **_subprocess_kwargs())
-            if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 64:
-                cover_result = (proc.stdout, "image/jpeg")
-        except Exception:
-            cover_result = None
+        ])
+        for cmd in candidates_cmds:
+            try:
+                proc = subprocess.run(cmd, **_subprocess_kwargs())
+                if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 64:
+                    cover_result = (proc.stdout, "image/jpeg")
+                    break
+            except Exception:
+                cover_result = None
 
     if cover_result is None:
         folder_cov = _find_folder_cover(resolved.parent)

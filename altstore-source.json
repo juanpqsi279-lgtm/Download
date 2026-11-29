@@ -1,7 +1,7 @@
 {
   "name": "!Download · Juan Corporation",
-  "subtitle": "Descargador multimedia y reproductor Liquid Glass",
-  "description": "Fuente oficial de !Download para SideStore y AltStore. Descarga videos hasta 8K, música en alta calidad, playlists completas y reproduce tus archivos con ecualizador de 10 bandas y editor de metadatos.",
+  "subtitle": "Descargador multimedia y reproductor de música y video",
+  "description": "Fuente oficial de !Download para SideStore y AltStore. Descarga videos hasta 8K, música en alta calidad, playlists completas y reproduce tus archivos con letras sincronizadas, ecualizador de 10 bandas y editor de metadatos.",
   "iconURL": "https://raw.githubusercontent.com/juanpqsi279-lgtm/Download/main/static/icon.png",
   "website": "https://github.com/juanpqsi279-lgtm/Download",
   "tintColor": "#0A84FF",
@@ -13,16 +13,24 @@
       "name": "!Download",
       "bundleIdentifier": "com.juancorporation.exclaimdownload",
       "developerName": "Juan Corporation",
-      "subtitle": "Video, audio, playlists y reproductor con EQ",
-      "localizedDescription": "Descarga video hasta 8K o extrae audio en M4A/MP3 desde más de 1,000 sitios con estética Apple Liquid Glass. Incluye gestor de playlists, reproductor nativo de audio y video con ecualizador de 10 bandas, guía de ecualización y editor manual o automático de metadatos y carátulas.",
+      "subtitle": "Video, música, playlists y reproductor con EQ",
+      "localizedDescription": "Descarga video hasta 8K o extrae audio en M4A/MP3/FLAC desde más de 1,000 sitios. Incluye gestor de playlists, reproductor nativo de música y video con pantalla de Inicio, cuadrícula 16:9, letras sincronizadas, ecualizador de 10 bandas y editor de metadatos y carátulas.",
       "iconURL": "https://raw.githubusercontent.com/juanpqsi279-lgtm/Download/main/static/icon.png",
       "tintColor": "#0A84FF",
       "category": "utilities",
       "versions": [
         {
+          "version": "1.7.1",
+          "date": "2026-11-29T04:45:40Z",
+          "localizedDescription": "Nuevo paquete portátil e instalador para Windows compatible con Control inteligente de aplicaciones (sin Error 4551) y con auto-actualizaciones.",
+          "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.7.1/Download-v1.7.1-ios.ipa",
+          "size": 25616677,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.7.0",
           "date": "2026-11-29T04:36:27Z",
-          "localizedDescription": "!Download v1.7.0: descarga de video/audio, playlists, reproductor nativo con ecualizador de 10 bandas, editor de metadatos y listas personalizadas.",
+          "localizedDescription": "Letras sincronizadas (.lrc), modo negro puro AMOLED, color dinámico desde la carátula, vistas de Artistas y Géneros, listas inteligentes, M3U, Fade In/Out, balance estéreo y controles en pantalla de bloqueo.",
           "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.7.0/Download-v1.7.0-ios.ipa",
           "size": 25616674,
           "minOSVersion": "15.0"
@@ -30,7 +38,7 @@
         {
           "version": "1.6.1",
           "date": "2026-11-29T03:55:47Z",
-          "localizedDescription": "!Download v1.6.1: descarga de video/audio, playlists, reproductor nativo con ecualizador de 10 bandas, editor de metadatos y listas personalizadas.",
+          "localizedDescription": "Explorador por carpetas, vista de Álbumes con etiquetado por lotes, escaneo automático de música y videos del dispositivo y mejoras en Android.",
           "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.6.1/Download-v1.6.1-ios.ipa",
           "size": 25595788,
           "minOSVersion": "15.0"
@@ -38,7 +46,7 @@
         {
           "version": "1.6.0",
           "date": "2026-11-27T04:24:07Z",
-          "localizedDescription": "!Download v1.6.0: descarga de video/audio, playlists, reproductor nativo con ecualizador de 10 bandas, editor de metadatos y listas personalizadas.",
+          "localizedDescription": "Reproductor integrado de audio y video con ecualizador de 10 bandas, 12 presets, editor manual o automático de metadatos y fuente oficial para SideStore/AltStore.",
           "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.6.0/Download-v1.6.0-ios.ipa",
           "size": 25587225,
           "minOSVersion": "15.0"
@@ -46,7 +54,7 @@
         {
           "version": "1.5.0",
           "date": "2026-11-27T03:42:03Z",
-          "localizedDescription": "!Download v1.5.0: descarga de video/audio, playlists, reproductor nativo con ecualizador de 10 bandas, editor de metadatos y listas personalizadas.",
+          "localizedDescription": "Descarga playlists completas con selección individual de elementos y actualiza el APK de Android directamente desde la app.",
           "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.5.0/Download-v1.5.0-ios.ipa",
           "size": 25520720,
           "minOSVersion": "15.0"

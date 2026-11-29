@@ -3,6 +3,119 @@
 
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
+  const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
+  const FALLBACK_APP_VERSION = "1.7.2";
+
+  const WHATS_NEW_HISTORY = [
+    {
+      version: "1.7.2",
+      title: "Nuevo reproductor de música y video",
+      summary: "Experiencia renovada para disfrutar tu música y videos en un solo lugar.",
+      highlights: [
+        "Nueva pantalla de Inicio con saludo, accesos rápidos (Aleatorio, Favoritas, Más escuchadas, Recién añadidas) y carruseles de Escuchado recientemente, Recién añadido, Tus videos, Álbumes y Artistas.",
+        "Barra de navegación limpia en una sola tira con buscador e importación colapsables.",
+        "Sección dedicada de Videos en cuadrícula panorámica 16:9 estilo cine con miniaturas.",
+        "Reproductor a pantalla completa deslizable con carátula animada, letras sincronizadas integradas y control de ajuste de video (Ajustar / Rellenar / Estirar).",
+        "Barra flotante persistente mientras navegas, filas limpias con menú rápido (⋯), portadas 2×2 en listas y encabezados difuminados en álbumes y artistas.",
+        "Nueva ventana de novedades automática al iniciar o actualizar, accesible también desde Ajustes.",
+      ],
+    },
+    {
+      version: "1.7.1",
+      title: "Instalación limpia en Windows sin bloqueos",
+      summary: "Compatibilidad total con Control inteligente de aplicaciones en Windows 10 y 11.",
+      highlights: [
+        "Nuevo paquete Windows portátil e instalador rápido en PowerShell basados en el entorno oficial firmado de Python.",
+        "Elimina bloqueos de Smart App Control (Error 4551) conservando las actualizaciones automáticas.",
+      ],
+    },
+    {
+      version: "1.7.0",
+      title: "Letras sincronizadas, AMOLED y más control",
+      summary: "Mejoras profundas de audio, apariencia y organización de tu biblioteca.",
+      highlights: [
+        "Letras sincronizadas (.lrc) con búsqueda automática y salto al tocar cada verso.",
+        "Modo negro puro AMOLED, color dinámico desde la carátula y estilos visuales para el reproductor.",
+        "Vistas de Artistas y Géneros, listas inteligentes automáticas, importación/exportación M3U, balance L/R y transiciones suaves Fade In / Fade Out.",
+        "Controles multimedia en pantalla de bloqueo y notificaciones en Android e iOS.",
+      ],
+    },
+    {
+      version: "1.6.1",
+      title: "Explorador de carpetas, Álbumes y mejoras en Android",
+      summary: "Detección automática de tu dispositivo y carátulas más fiables.",
+      highlights: [
+        "Nuevas vistas de Carpetas y Álbumes con etiquetado por lotes.",
+        "Escaneo automático de Música, Descargas y Videos guardados en tu equipo o teléfono.",
+        "Corrección de FFmpeg en Android y respaldo de carátulas en archivos WAV.",
+      ],
+    },
+    {
+      version: "1.6.0",
+      title: "Reproductor nativo, Ecualizador y Editor de etiquetas",
+      summary: "Escucha y organiza tus descargas sin salir de !Download.",
+      highlights: [
+        "Reproductor integrado de audio y video con ecualizador de 10 bandas, Preamp, 12 presets y guía rápida.",
+        "Listas de reproducción personalizadas y editor manual o automático de metadatos y carátulas.",
+        "Fuente oficial para actualizaciones automáticas en SideStore y AltStore (iOS).",
+      ],
+    },
+    {
+      version: "1.5.0",
+      title: "Descarga de playlists completas",
+      summary: "Elige qué videos o canciones bajar de cualquier lista de reproducción.",
+      highlights: [
+        "Detección inteligente de enlaces con lista incluida (?list=...) para elegir entre video individual o playlist completa.",
+        "Selección individual de elementos y guardado organizado en carpetas numeradas.",
+        "Actualizaciones de APK directamente desde la app en Android.",
+      ],
+    },
+    {
+      version: "1.4.0",
+      title: "Rediseño visual moderno y fluidez mejorada",
+      summary: "Interfaz renovada, más clara y adaptable en escritorio y móvil.",
+      highlights: [
+        "Nueva apariencia translúcida con modo claro y modo oscuro.",
+        "Inspector detallado de calidades y especificaciones de cada enlace.",
+        "Mayor estabilidad en la ventana de escritorio.",
+      ],
+    },
+    {
+      version: "1.3.0",
+      title: "Llegada oficial a iPhone e iPad (.ipa)",
+      summary: "!Download ahora disponible de forma nativa en iOS.",
+      highlights: [
+        "Aplicación nativa para iPhone e iPad compatible con SideStore, AltStore y Sideloadly.",
+        "Guardado directo en la app Archivos y soporte para compartir enlaces.",
+      ],
+    },
+    {
+      version: "1.2.0",
+      title: "Aplicación nativa para Android (.apk)",
+      summary: "Lleva !Download en tu teléfono Android con todo incluido.",
+      highlights: [
+        "APK todo incluido para arm64 y universal con guardado directo en Descargas/!Download/.",
+        "Acceso directo desde Compartir → !Download en YouTube, TikTok, Instagram y más.",
+      ],
+    },
+    {
+      version: "1.1.0",
+      title: "Soporte completo para Linux",
+      summary: "Nuevos paquetes oficiales para distribuciones Linux.",
+      highlights: [
+        "Disponible en AppImage universal con auto-actualización, paquete .deb y archivo portátil .tar.gz.",
+      ],
+    },
+    {
+      version: "1.0.0",
+      title: "Lanzamiento inicial de !Download",
+      summary: "Descargador multimedia rápido y todo incluido.",
+      highlights: [
+        "Descarga videos hasta 4K/8K (MP4, MKV, WebM) o extrae audio en MP3, M4A, Opus, FLAC y WAV desde más de 1,000 sitios.",
+        "Motor de descargas actualizable en un toque y selector de carpeta de destino.",
+      ],
+    },
+  ];
 
   const VIEW_TITLES = {
     download: "Descargar",
@@ -166,6 +279,12 @@
     appReleaseNotes: document.getElementById("appReleaseNotes"),
     installAppUpdateBtn: document.getElementById("installAppUpdateBtn"),
     openReleasePageLink: document.getElementById("openReleasePageLink"),
+    openWhatsNewBtn: document.getElementById("openWhatsNewBtn"),
+    whatsNewModal: document.getElementById("whatsNewModal"),
+    whatsNewCurrentPill: document.getElementById("whatsNewCurrentPill"),
+    whatsNewList: document.getElementById("whatsNewList"),
+    closeWhatsNewBtn: document.getElementById("closeWhatsNewBtn"),
+    whatsNewAckBtn: document.getElementById("whatsNewAckBtn"),
   };
 
   function hasDesktopBridge() {
@@ -373,35 +492,109 @@
     return svg;
   }
 
-  async function loadAppInfo() {
-    try {
-      const resp = await fetch("/api/app-info");
-      if (!resp.ok) return;
-      const info = await resp.json();
-      state.appInfo = info;
+  function getActiveVersion() {
+    return (state.appInfo && state.appInfo.version) ? String(state.appInfo.version) : FALLBACK_APP_VERSION;
+  }
 
-      const version = info.version || "1.7.1";
-      const developer = info.developer || "Juan Corporation";
-      els.footerCredit.textContent = `${info.name || "!Download"} v${version} · ${developer}`;
-      els.modalVersionSub.textContent = `v${version} · ${developer}`;
+  function renderWhatsNewList(currentVersion) {
+    if (!els.whatsNewList) return;
+    if (els.whatsNewCurrentPill) {
+      els.whatsNewCurrentPill.textContent = `v${currentVersion}`;
+    }
+    els.whatsNewList.innerHTML = "";
+    WHATS_NEW_HISTORY.forEach((entry) => {
+      const card = document.createElement("article");
+      card.className = "wn-version-card";
+      const isCurrent = entry.version === currentVersion;
+      if (isCurrent) card.classList.add("is-current");
 
-      updateFolderDisplays(info.download_dir);
-      renderTools(info.tools || {});
-
-      if (info.desktop_mode) {
-        els.historySub.textContent = "Guardadas directamente en tu carpeta de descargas.";
-      } else {
-        els.historySub.textContent = "Los archivos temporales permanecen disponibles 30 minutos.";
+      const top = document.createElement("div");
+      top.className = "wn-version-top";
+      const title = document.createElement("strong");
+      title.textContent = `v${entry.version} · ${entry.title}`;
+      top.appendChild(title);
+      if (isCurrent) {
+        const badge = document.createElement("span");
+        badge.className = "wn-badge-current";
+        badge.textContent = "Versión actual";
+        top.appendChild(badge);
       }
 
-      if (info.settings && info.settings.theme && !localStorage.getItem(THEME_STORAGE_KEY)) {
-        applyTheme(info.settings.theme, false);
-      } else {
-        applyTheme(getCurrentTheme(), false);
+      const summary = document.createElement("p");
+      summary.className = "wn-version-summary";
+      summary.textContent = entry.summary;
+
+      const ul = document.createElement("ul");
+      ul.className = "wn-highlights";
+      entry.highlights.forEach((h) => {
+        const li = document.createElement("li");
+        li.textContent = h;
+        ul.appendChild(li);
+      });
+
+      card.append(top, summary, ul);
+      els.whatsNewList.appendChild(card);
+    });
+  }
+
+  function openWhatsNewModal() {
+    if (!els.whatsNewModal) return;
+    renderWhatsNewList(getActiveVersion());
+    els.whatsNewModal.hidden = false;
+  }
+
+  function closeWhatsNewModal(markSeen = true) {
+    if (!els.whatsNewModal) return;
+    els.whatsNewModal.hidden = true;
+    if (markSeen) {
+      try {
+        localStorage.setItem(WHATS_NEW_SEEN_KEY, getActiveVersion());
+      } catch {}
+    }
+  }
+
+  function maybeShowWhatsNewOnStartup(currentVersion) {
+    try {
+      const seen = localStorage.getItem(WHATS_NEW_SEEN_KEY);
+      if (seen !== currentVersion) {
+        setTimeout(() => openWhatsNewModal(), 320);
+      }
+    } catch {}
+  }
+
+  async function loadAppInfo() {
+    let activeVersion = FALLBACK_APP_VERSION;
+    try {
+      const resp = await fetch("/api/app-info");
+      if (resp.ok) {
+        const info = await resp.json();
+        state.appInfo = info;
+
+        const version = info.version || FALLBACK_APP_VERSION;
+        activeVersion = version;
+        const developer = info.developer || "Juan Corporation";
+        els.footerCredit.textContent = `${info.name || "!Download"} v${version} · ${developer}`;
+        els.modalVersionSub.textContent = `v${version} · ${developer}`;
+
+        updateFolderDisplays(info.download_dir);
+        renderTools(info.tools || {});
+
+        if (info.desktop_mode) {
+          els.historySub.textContent = "Guardadas directamente en tu carpeta de descargas.";
+        } else {
+          els.historySub.textContent = "Los archivos temporales permanecen disponibles 30 minutos.";
+        }
+
+        if (info.settings && info.settings.theme && !localStorage.getItem(THEME_STORAGE_KEY)) {
+          applyTheme(info.settings.theme, false);
+        } else {
+          applyTheme(getCurrentTheme(), false);
+        }
       }
     } catch {
       // Ignore silent initialization error
     }
+    maybeShowWhatsNewOnStartup(activeVersion);
   }
 
   function updateFolderDisplays(dirPath) {
@@ -1897,6 +2090,26 @@
   });
 
   els.openSavedFileBtn.addEventListener("click", () => {});
+
+  if (els.openWhatsNewBtn) {
+    els.openWhatsNewBtn.addEventListener("click", openWhatsNewModal);
+  }
+  if (els.closeWhatsNewBtn) {
+    els.closeWhatsNewBtn.addEventListener("click", () => closeWhatsNewModal(true));
+  }
+  if (els.whatsNewAckBtn) {
+    els.whatsNewAckBtn.addEventListener("click", () => closeWhatsNewModal(true));
+  }
+  if (els.whatsNewModal) {
+    els.whatsNewModal.addEventListener("click", (e) => {
+      if (e.target === els.whatsNewModal) closeWhatsNewModal(true);
+    });
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && els.whatsNewModal && !els.whatsNewModal.hidden) {
+      closeWhatsNewModal(true);
+    }
+  });
 
   if (els.copySideStoreUrlBtn && els.sideStoreSourceUrl) {
     els.copySideStoreUrlBtn.addEventListener("click", async () => {

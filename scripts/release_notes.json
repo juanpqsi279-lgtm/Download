@@ -1,0 +1,57 @@
+{
+  "1.7.2": {
+    "title": "!Download v1.7.2 — Nuevo reproductor de música y video",
+    "summary": "Reproductor rediseñado con pantalla de Inicio, sección de Videos en cuadrícula 16:9, reproductor deslizable a pantalla completa con ajuste de video, letras sincronizadas, portadas 2×2 y ventana automática de novedades.",
+    "body": "## 🎵 Nuevo reproductor de música y video\n\n- **Pantalla de Inicio renovada:** saludo según la hora del día, accesos rápidos (*Aleatorio*, *Favoritas*, *Más escuchadas* y *Recién añadidas*) y carruseles de *Escuchado recientemente*, *Recién añadido*, *Tus videos*, *Álbumes* y *Artistas*.\n- **Navegación limpia en una sola tira:** cambia al instante entre *Inicio*, *Canciones*, *Videos*, *Álbumes*, *Artistas*, *Listas*, *Carpetas*, *Géneros*, *Ecualizador* y *Estilo*, con buscador e importación colapsables.\n- **Sección dedicada de Videos:** cuadrícula panorámica 16:9 estilo cine con miniaturas automáticas y reproducción inmediata.\n- **Reproductor a pantalla completa deslizable:** carátula grande animada, letras sincronizadas integradas, control de ajuste de video (*Ajustar / Rellenar / Estirar*), barra flotante persistente mientras navegas, menú rápido (`⋯`) en cada fila, portadas 2×2 en listas y encabezados difuminados en álbumes y artistas.\n\n## ✨ Novedades dentro de la app\n\n- **Ventana automática \"¿Qué hay de nuevo?\":** aparece al abrir la aplicación por primera vez o tras actualizar de versión, y puedes consultarla en cualquier momento desde **Ajustes → Novedades**.\n\n## 📦 Descargas incluidas\n\n- **Windows:** `Download-Portable-v1.7.2.zip` *(compatible con Control inteligente de aplicaciones)* o instala en 1 comando con PowerShell.\n- **Linux:** `Download-v1.7.2-linux-x86_64.AppImage`, `Download-v1.7.2-linux-amd64.deb` y `Download-Portable-v1.7.2-linux-x86_64.tar.gz`.\n- **Android:** `Download-v1.7.2-android-arm64.apk` y `Download-v1.7.2-android-universal.apk`.\n- **iOS (iPhone / iPad):** `Download-v1.7.2-ios.ipa` compatible con SideStore y AltStore."
+  },
+  "1.7.1": {
+    "title": "!Download v1.7.1 — Windows sin bloqueos y actualizaciones fluidas",
+    "summary": "Nuevo paquete portátil e instalador para Windows compatible con Control inteligente de aplicaciones (sin Error 4551) y con auto-actualizaciones.",
+    "body": "## 🪟 Windows sin bloqueos de seguridad\n\n- **Compatible con Control inteligente de aplicaciones (Smart App Control):** el nuevo paquete portátil (`Download-Portable-v1.7.1.zip`) y el instalador rápido en PowerShell utilizan el entorno oficial firmado de Python.\n- **Adiós al Error 4551:** abre la aplicación directamente haciendo doble clic en `Abrir !Download.bat` o desde tus accesos directos del Menú Inicio y Escritorio.\n- **Auto-actualizaciones intactas:** sigue recibiendo nuevas versiones de `!Download` y del motor `yt-dlp` directamente desde la aplicación."
+  },
+  "1.7.0": {
+    "title": "!Download v1.7.0 — Letras sincronizadas, modo AMOLED y listas inteligentes",
+    "summary": "Letras sincronizadas (.lrc), modo negro puro AMOLED, color dinámico desde la carátula, vistas de Artistas y Géneros, listas inteligentes, M3U, Fade In/Out, balance estéreo y controles en pantalla de bloqueo.",
+    "body": "## 🎤 Letras sincronizadas y personalización total\n\n- **Letras sincronizadas (`.lrc`):** carga archivos `.lrc` locales, edítalos o búscalos automáticamente en línea con desplazamiento en vivo y salto al tocar cualquier verso.\n- **Estilos visuales y modo AMOLED:** elige entre varios estilos de pantalla de reproducción, extrae el color dominante de cada carátula y activa el modo negro puro AMOLED.\n\n## 🎧 Biblioteca más completa y audio a tu medida\n\n- **Artistas, Géneros y listas inteligentes:** explora tu colección por artista o género y disfruta listas automáticas (*Más escuchadas*, *Escuchadas recientemente*, *Añadidas recientemente*, *Favoritas*).\n- **Importación y exportación `.m3u8`:** lleva tus listas de reproducción a cualquier dispositivo.\n- **Audio mejorado:** transiciones suaves *Fade In / Fade Out*, control de balance estéreo Izquierda/Derecha y controles nativos en notificaciones y pantalla de bloqueo para Android e iOS."
+  },
+  "1.6.1": {
+    "title": "!Download v1.6.1 — Explorador de carpetas, Álbumes y mejoras en Android",
+    "summary": "Explorador por carpetas, vista de Álbumes con etiquetado por lotes, escaneo automático de música y videos del dispositivo y mejoras en Android.",
+    "body": "## 📂 Organización por carpetas y álbumes\n\n- **Explorador de carpetas y vista de Álbumes:** navega por tus carpetas locales con barra de ruta y agrupa tus pistas automáticamente por álbum.\n- **Etiquetado por lotes:** aplica artista, álbum, año, género y carátula a carpetas o álbumes completos en una sola acción.\n- **Detección automática en tu dispositivo:** escanea tus carpetas de Música, Descargas y Videos.\n- **Correcciones clave:** solución de `FFmpeg` en Android, respaldo de carátulas en archivos WAV y respuesta más rápida en los controles de reproducción."
+  },
+  "1.6.0": {
+    "title": "!Download v1.6.0 — Reproductor nativo, Ecualizador de 10 bandas y Editor de metadatos",
+    "summary": "Reproductor integrado de audio y video con ecualizador de 10 bandas, 12 presets, editor manual o automático de metadatos y fuente oficial para SideStore/AltStore.",
+    "body": "## 🎶 Reproductor multimedia integrado\n\n- **Audio y Video sin salir de la app:** reproduce tus descargas y archivos locales en Windows, Linux, Android, iOS y navegador.\n- **Ecualizador de 10 bandas (`32 Hz – 16 kHz`):** incluye Preamp, limitador anti-saturación, 12 presets integrados y guía interactiva de ecualización.\n- **Listas personalizadas y cola de reproducción:** crea listas de audio, video o mixtas con reordenamiento y temporizador de apagado.\n- **Editor de metadatos y carátulas:** corrige título, artista, álbum y portada manualmente o autocompletando con carátulas en HD.\n- **Fuente oficial iOS:** añade la fuente de `!Download` en SideStore o AltStore para actualizar con un toque desde tu iPhone o iPad."
+  },
+  "1.5.0": {
+    "title": "!Download v1.5.0 — Descarga de playlists completas y actualizaciones en Android",
+    "summary": "Descarga playlists completas con selección individual de elementos y actualiza el APK de Android directamente desde la app.",
+    "body": "## 📋 Descarga inteligente de listas de reproducción\n\n- **Detección automática de playlists:** si pegas un enlace con `?list=...`, elige si quieres descargar solo ese elemento o explorar la lista completa.\n- **Selección individual:** marca o desmarca canciones y videos antes de iniciar, elige tu calidad máxima o formato de audio y guárdalos numerados en su propia carpeta (o en `.zip` desde la web).\n- **Auto-actualización en Android:** descarga e instala nuevas versiones del APK directamente desde **Ajustes**."
+  },
+  "1.4.0": {
+    "title": "!Download v1.4.0 — Nuevo diseño moderno e inspector técnico de calidades",
+    "summary": "Rediseño visual completo con modo claro y oscuro, animaciones fluidas, inspector de especificaciones y mayor estabilidad en escritorio.",
+    "body": "## ✨ Nueva experiencia visual\n\n- **Interfaz renovada:** navegación más clara con barra lateral en escritorio, cápsula flotante en móvil, modo claro, modo oscuro y animaciones suaves.\n- **Inspector técnico:** revisa códec, bitrate, tamaño estimado, FPS y detalles completos antes de descargar.\n- **Estabilidad en escritorio:** corrección de bloqueos en la ventana nativa para Windows y Linux."
+  },
+  "1.3.0": {
+    "title": "!Download v1.3.0 — ¡Llegamos a iPhone e iPad!",
+    "summary": "Primera versión nativa para iOS (.ipa) compatible con SideStore, AltStore y Sideloadly, con guardado en la app Archivos.",
+    "body": "## 📱 !Download nativo para iOS\n\n- **Aplicación para iPhone e iPad (`.ipa`):** compatible con SideStore, AltStore, Sideloadly y TrollStore.\n- **Guardado en Archivos:** tus videos y audios quedan accesibles en *Archivos → En mi iPhone → !Download*.\n- **Compatible con Safari PWA:** también puedes añadir la versión web local a tu pantalla de inicio."
+  },
+  "1.2.0": {
+    "title": "!Download v1.2.0 — Aplicación nativa para Android (.apk)",
+    "summary": "Estreno de !Download en Android con motor integrado, guardado en Descargas y menú Compartir del sistema.",
+    "body": "## 🤖 !Download nativo para Android\n\n- **APK todo incluido (`arm64` y `universal`):** no requiere instalar herramientas externas.\n- **Guardado directo:** todos tus archivos se almacenan en `Descargas/!Download/`.\n- **Compartir en un toque:** envía enlaces directamente a `!Download` desde YouTube, TikTok, Instagram, X y otras apps."
+  },
+  "1.1.0": {
+    "title": "!Download v1.1.0 — Soporte completo para Linux",
+    "summary": "Lanzamiento de paquetes nativos para Linux en AppImage, .deb y archivo portátil .tar.gz.",
+    "body": "## 🐧 !Download disponible para Linux\n\n- **AppImage universal (`x86_64`):** ejecutable portátil con soporte de actualizaciones automáticas.\n- **Paquete `.deb`:** integración directa con Debian, Ubuntu, Linux Mint y Pop!_OS.\n- **Archivo portátil `.tar.gz`:** listo para descomprimir y ejecutar desde cualquier carpeta."
+  },
+  "1.0.0": {
+    "title": "!Download v1.0.0 — Lanzamiento inicial",
+    "summary": "Primera versión de !Download: descarga videos hasta 4K/8K y extrae audio en MP3, M4A, Opus, FLAC y WAV desde más de 1,000 sitios.",
+    "body": "## 🚀 Bienvenido a !Download\n\n- **Video hasta 4K / 8K:** descarga en MP4, MKV o WebM combinando automáticamente la mejor pista de audio y video.\n- **Solo Audio de alta fidelidad:** extrae sonido en `MP3`, `M4A`, `Opus`, `FLAC` o `WAV` con selección de bitrate e inclusión de metadatos.\n- **Todo incluido:** herramientas integradas listas desde el primer arranque, carpeta de destino personalizable y actualización del motor en un clic."
+  }
+}
