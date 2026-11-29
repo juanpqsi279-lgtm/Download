@@ -1,4 +1,6 @@
 .venv/
+runtime/
+site-packages/
 bin/
 downloads/
 __pycache__/

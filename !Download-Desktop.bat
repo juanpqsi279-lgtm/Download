@@ -3,7 +3,8 @@ setlocal disabledelayedexpansion
 cd /d "%~dp0"
 
 set "NEED_SETUP=0"
-if not exist ".venv\Scripts\pythonw.exe" set "NEED_SETUP=1"
+if not exist "runtime\pythonw.exe" set "NEED_SETUP=1"
+if not exist "site-packages\fastapi" set "NEED_SETUP=1"
 if not exist "bin\ffmpeg.exe" set "NEED_SETUP=1"
 if not exist "bin\ffprobe.exe" set "NEED_SETUP=1"
 if not exist "bin\deno.exe" set "NEED_SETUP=1"
@@ -18,4 +19,4 @@ if "%NEED_SETUP%"=="1" (
   )
 )
 
-start "" ".venv\Scripts\pythonw.exe" desktop_main.py
+start "" "%~dp0runtime\pythonw.exe" "%~dp0desktop_main.py"

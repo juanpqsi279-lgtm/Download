@@ -14,13 +14,19 @@ from typing import Any
 
 APP_NAME = "!Download"
 APP_DEVELOPER = "Juan Corporation"
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 GITHUB_REPO = os.getenv("DOWNLOAD_GITHUB_REPO", "juanpqsi279-lgtm/Download")
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", PROJECT_ROOT))
 APP_DIR = Path(sys.executable).resolve().parent if IS_FROZEN else PROJECT_ROOT
+IS_MANAGED_WINDOWS_RUNTIME = (
+    sys.platform == "win32"
+    and not IS_FROZEN
+    and (APP_DIR / "runtime" / "pythonw.exe").is_file()
+    and not (PROJECT_ROOT / ".git").exists()
+)
 
 IS_APPIMAGE = bool(os.getenv("APPIMAGE"))
 APPIMAGE_PATH: Path | None = (
@@ -44,7 +50,11 @@ def _resolve_user_data_dir() -> Path:
 USER_DATA_DIR = _resolve_user_data_dir()
 UPDATES_DIR = USER_DATA_DIR / "updates"
 SETTINGS_FILE = USER_DATA_DIR / "settings.json"
-DOWNLOADS_DIR = (USER_DATA_DIR / "temp_downloads") if IS_FROZEN else (PROJECT_ROOT / "downloads")
+DOWNLOADS_DIR = (
+    (USER_DATA_DIR / "temp_downloads")
+    if (IS_FROZEN or IS_MANAGED_WINDOWS_RUNTIME)
+    else (PROJECT_ROOT / "downloads")
+)
 
 HOST = os.getenv("HOST", "127.0.0.1")
 PORT = int(os.getenv("PORT", "8000"))
@@ -69,7 +79,7 @@ def resolve_cookies_file() -> Path | None:
 def can_self_update() -> bool:
     """Return True if the current runtime supports in-place self-updates."""
     if sys.platform == "win32":
-        return IS_FROZEN
+        return IS_FROZEN or IS_MANAGED_WINDOWS_RUNTIME
     if sys.platform.startswith("linux"):
         appimage = os.getenv("APPIMAGE")
         if appimage:

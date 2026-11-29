@@ -713,6 +713,60 @@ def test_lyrics_adjacent_lrc_and_sidecar_persistence(tmp_path: Path, monkeypatch
         assert "Local LRC override" in fetched_local["lyrics"]
 
 
+def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monkeypatch) -> None:
+    import zipfile
+    from app import config, updater
+
+    monkeypatch.setattr(config, "IS_FROZEN", False)
+    monkeypatch.setattr(config, "IS_MANAGED_WINDOWS_RUNTIME", True)
+    monkeypatch.setattr(config.sys, "platform", "win32")
+    assert config.can_self_update() is True
+
+    assets = [
+        {"name": "Download-Setup-v1.7.1.exe", "browser_download_url": "https://github.com/a/setup.exe"},
+        {"name": "Download-Portable-v1.7.1.zip", "browser_download_url": "https://github.com/a/portable.zip"},
+        {"name": "Download-Portable-v1.7.1-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/a/linux.tar.gz"},
+    ]
+    monkeypatch.setattr(updater, "IS_MANAGED_WINDOWS_RUNTIME", True)
+    picked_zip = updater._pick_release_asset(assets, platform_name="win32")
+    assert picked_zip is not None and picked_zip["name"] == "Download-Portable-v1.7.1.zip"
+
+    # Safe zip extraction rejects zip-slip paths
+    bad_zip = tmp_path / "bad.zip"
+    with zipfile.ZipFile(bad_zip, "w") as zf:
+        zf.writestr("../evil.txt", "nope")
+    try:
+        updater._safe_extract_zip(bad_zip, tmp_path / "out_bad")
+        raise AssertionError("Expected ValueError for zip-slip entry")
+    except ValueError:
+        pass
+
+    # Valid zip generates PowerShell apply_update.ps1 targeting runtime\pythonw.exe
+    good_zip = tmp_path / "Download-Portable-v1.7.1.zip"
+    with zipfile.ZipFile(good_zip, "w") as zf:
+        zf.writestr("!Download/desktop_main.py", "# desktop")
+        zf.writestr("!Download/app/config.py", 'APP_VERSION = "1.7.1"\n')
+
+    updates_dir = tmp_path / "updates"
+    updates_dir.mkdir()
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    monkeypatch.setattr(updater, "UPDATES_DIR", updates_dir)
+    monkeypatch.setattr(updater, "APP_DIR", app_dir)
+
+    spawned: list[list[str]] = []
+    monkeypatch.setattr(updater, "spawn_detached", lambda cmd, **kwargs: spawned.append(list(cmd)))
+
+    updater._apply_windows_update(good_zip, good_zip.name)
+    ps_script = updates_dir / "apply_update.ps1"
+    assert ps_script.is_file()
+    ps_text = ps_script.read_text(encoding="utf-8")
+    assert "runtime\\pythonw.exe" in ps_text
+    assert "desktop_main.py" in ps_text
+    assert spawned and spawned[0][0] == "powershell.exe" and str(ps_script) in spawned[0]
+
+
+
 
 
 

@@ -1,13 +1,15 @@
 ﻿$ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
-$pythonExe = Join-Path $PSScriptRoot ".venv\Scripts\python.exe"
+$pythonExe = Join-Path $PSScriptRoot "runtime\python.exe"
+$fastapiMarker = Join-Path $PSScriptRoot "site-packages\fastapi"
 $ffmpegExe = Join-Path $PSScriptRoot "bin\ffmpeg.exe"
 $ffprobeExe = Join-Path $PSScriptRoot "bin\ffprobe.exe"
 $denoExe = Join-Path $PSScriptRoot "bin\deno.exe"
 
 if (
     (-not (Test-Path $pythonExe)) -or
+    (-not (Test-Path $fastapiMarker)) -or
     (-not (Test-Path $ffmpegExe)) -or
     (-not (Test-Path $ffprobeExe)) -or
     (-not (Test-Path $denoExe))

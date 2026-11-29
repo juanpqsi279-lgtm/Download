@@ -18,7 +18,16 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.config import APP_DIR, APP_VERSION, GITHUB_REPO, IS_APPIMAGE, IS_FROZEN, UPDATES_DIR, can_self_update
+from app.config import (
+    APP_DIR,
+    APP_VERSION,
+    GITHUB_REPO,
+    IS_APPIMAGE,
+    IS_FROZEN,
+    IS_MANAGED_WINDOWS_RUNTIME,
+    UPDATES_DIR,
+    can_self_update,
+)
 from app.platform_utils import get_arch_tag, spawn_detached
 
 ALLOWED_GITHUB_DOWNLOAD_HOSTS = {
@@ -185,7 +194,26 @@ def update_ytdlp_engine() -> dict[str, Any]:
     }
 
 
-def _pick_windows_asset(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
+def _pick_windows_zip(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    return next(
+        (
+            a
+            for a in assets
+            if str(a.get("name") or "").lower().endswith(".zip")
+            and not any(
+                tok in str(a.get("name") or "").lower()
+                for tok in ("linux", "macos", "darwin")
+            )
+        ),
+        None,
+    )
+
+
+def _pick_windows_asset(assets: list[dict[str, Any]], *, prefer_zip: bool = False) -> dict[str, Any] | None:
+    win_zip = _pick_windows_zip(assets)
+    if prefer_zip and win_zip:
+        return win_zip
+
     setup_exe = next(
         (
             a
@@ -205,18 +233,7 @@ def _pick_windows_asset(assets: list[dict[str, Any]]) -> dict[str, Any] | None:
     if any_exe:
         return any_exe
 
-    return next(
-        (
-            a
-            for a in assets
-            if str(a.get("name") or "").lower().endswith(".zip")
-            and not any(
-                tok in str(a.get("name") or "").lower()
-                for tok in ("linux", "macos", "darwin")
-            )
-        ),
-        None,
-    )
+    return win_zip
 
 
 _ARCH_PATTERNS = {
@@ -274,10 +291,12 @@ def _pick_release_asset(
     arch: str | None = None,
     is_appimage: bool | None = None,
     writable_app_dir: bool | None = None,
+    prefer_windows_zip: bool | None = None,
 ) -> dict[str, Any] | None:
     plat = platform_name or sys.platform
     if plat == "win32":
-        return _pick_windows_asset(assets)
+        prefer_zip = IS_MANAGED_WINDOWS_RUNTIME if prefer_windows_zip is None else prefer_windows_zip
+        return _pick_windows_asset(assets, prefer_zip=prefer_zip)
     if plat.startswith("linux"):
         resolved_arch = arch or get_arch_tag()
         resolved_appimage = IS_APPIMAGE if is_appimage is None else is_appimage
@@ -383,6 +402,24 @@ def _safe_extract_tar_gz(archive_path: Path, staged_dir: Path) -> None:
             tf.extractall(staged_dir)
 
 
+def _safe_extract_zip(archive_path: Path, staged_dir: Path) -> None:
+    """Extract a .zip archive safely, preventing path traversal outside staged_dir."""
+    staged_resolved = staged_dir.resolve()
+    with zipfile.ZipFile(archive_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = Path(member.filename)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise ValueError(f"Ruta inválida dentro de la actualización: {member.filename}")
+            target = (staged_resolved / member_path).resolve()
+            if target != staged_resolved and staged_resolved not in target.parents:
+                raise ValueError(f"Ruta fuera de destino dentro de la actualización: {member.filename}")
+        zf.extractall(staged_dir)
+
+
+def _ps_single_quote(value: Path | str) -> str:
+    return "'" + str(value).replace("'", "''") + "'"
+
+
 def _apply_windows_update(dest: Path, safe_name: str) -> None:
     if safe_name.lower().endswith(".exe"):
         spawn_detached([str(dest), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
@@ -391,35 +428,75 @@ def _apply_windows_update(dest: Path, safe_name: str) -> None:
     staged_dir = UPDATES_DIR / "staged"
     shutil.rmtree(staged_dir, ignore_errors=True)
     staged_dir.mkdir(parents=True, exist_ok=True)
-    with zipfile.ZipFile(dest, "r") as zf:
-        zf.extractall(staged_dir)
+    _safe_extract_zip(dest, staged_dir)
 
     entries = list(staged_dir.iterdir())
     source_root = entries[0] if len(entries) == 1 and entries[0].is_dir() else staged_dir
 
-    bat_path = UPDATES_DIR / "apply_update.bat"
+    ps_path = UPDATES_DIR / "apply_update.ps1"
     pid = os.getpid()
     exe_name = Path(sys.executable).name
-    bat_content = (
-        "@echo off\r\n"
-        "setlocal disabledelayedexpansion\r\n"
-        f'set "TARGET_PID={pid}"\r\n'
-        f'set "SRC_DIR={source_root}"\r\n'
-        f'set "DST_DIR={APP_DIR}"\r\n'
-        f'set "EXE_PATH={APP_DIR / exe_name}"\r\n'
-        ":waitloop\r\n"
-        'tasklist /FI "PID eq %TARGET_PID%" 2>NUL | find /I "%TARGET_PID%" >NUL\r\n'
-        "if not errorlevel 1 (\r\n"
-        "  timeout /t 1 /nobreak >NUL\r\n"
-        "  goto waitloop\r\n"
-        ")\r\n"
-        'xcopy "%SRC_DIR%\\*" "%DST_DIR%\\" /E /I /Y /Q >NUL\r\n'
-        'start "" "%EXE_PATH%"\r\n'
-        f'rmdir /S /Q "{staged_dir}" 2>NUL\r\n'
-        'del "%~f0" 2>NUL\r\n'
+    fallback_exe = APP_DIR / exe_name
+
+    ps_content = "\r\n".join(
+        [
+            "$ErrorActionPreference = 'SilentlyContinue'",
+            f"$targetPid = {pid}",
+            f"$srcDir = {_ps_single_quote(source_root)}",
+            f"$dstDir = {_ps_single_quote(APP_DIR)}",
+            f"$stagedDir = {_ps_single_quote(staged_dir)}",
+            f"$archiveFile = {_ps_single_quote(dest)}",
+            f"$fallbackExe = {_ps_single_quote(fallback_exe)}",
+            "$scriptPath = $MyInvocation.MyCommand.Path",
+            "for ($i = 0; $i -lt 60; $i++) {",
+            "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+            "  Start-Sleep -Milliseconds 500",
+            "}",
+            "Start-Sleep -Milliseconds 600",
+            "$ErrorActionPreference = 'Stop'",
+            "foreach ($subDir in @('app', 'runtime', 'site-packages', 'static', 'scripts', 'bin')) {",
+            "  $srcSub = Join-Path $srcDir $subDir",
+            "  $dstSub = Join-Path $dstDir $subDir",
+            "  if ((Test-Path $srcSub) -and (Test-Path $dstSub)) {",
+            "    Remove-Item -Path $dstSub -Recurse -Force -ErrorAction SilentlyContinue",
+            "  }",
+            "}",
+            "Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force",
+            "$regPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\!Download'",
+            "$configPy = Join-Path $dstDir 'app\\config.py'",
+            "if ((Test-Path $regPath) -and (Test-Path $configPy)) {",
+            "  $cfgText = Get-Content -Path $configPy -Raw -Encoding UTF8",
+            "  if ($cfgText -match 'APP_VERSION\\s*=\\s*\"([^\"]+)\"') {",
+            "    New-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value $Matches[1] -PropertyType String -Force | Out-Null",
+            "  }",
+            "}",
+            "$runtimePyw = Join-Path $dstDir 'runtime\\pythonw.exe'",
+            "$desktopPy = Join-Path $dstDir 'desktop_main.py'",
+            "if ((Test-Path $runtimePyw) -and (Test-Path $desktopPy)) {",
+            "  Start-Process -FilePath $runtimePyw -ArgumentList ('\"' + $desktopPy + '\"') -WorkingDirectory $dstDir",
+            "} elseif (Test-Path $fallbackExe) {",
+            "  Start-Process -FilePath $fallbackExe -WorkingDirectory $dstDir",
+            "}",
+            "Remove-Item -Path $stagedDir -Recurse -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -Path $archiveFile -Force -ErrorAction SilentlyContinue",
+            "if ($scriptPath) { Remove-Item -Path $scriptPath -Force -ErrorAction SilentlyContinue }",
+            "",
+        ]
     )
-    bat_path.write_text(bat_content, encoding="utf-8")
-    spawn_detached(["cmd.exe", "/c", str(bat_path)], hide_window=True)
+    ps_path.write_text(ps_content, encoding="utf-8")
+    spawn_detached(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-WindowStyle",
+            "Hidden",
+            "-File",
+            str(ps_path),
+        ],
+        hide_window=True,
+    )
 
 
 def _apply_linux_update(dest: Path, safe_name: str) -> None:
@@ -522,7 +599,7 @@ def download_and_apply_app_update(asset_url: str, asset_name: str) -> dict[str, 
             raise ValueError(
                 "La auto-actualización automática solo funciona desde AppImage o el paquete portable Linux."
             )
-        raise ValueError("La auto-actualización automática solo funciona desde el ejecutable instalado (.exe).")
+        raise ValueError("La auto-actualización automática solo funciona desde la aplicación instalada o el paquete portable.")
 
     safe_url = _validate_github_asset_url(asset_url)
     safe_name = Path(asset_name or "update.bin").name

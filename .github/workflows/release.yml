@@ -47,51 +47,47 @@ jobs:
         run: |
           .\.venv\Scripts\pytest.exe -v
 
-      - name: Build !Download executable
-        shell: pwsh
-        run: |
-          .\.venv\Scripts\pyinstaller.exe --noconfirm --clean build.spec
-          $p = Start-Process -FilePath ".\dist\!Download\!Download.exe" -ArgumentList "--self-check" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Self-check failed with exit code $($p.ExitCode)" }
-
-      - name: Build installer and portable archive
+      - name: Build Smart-App-Control-safe Windows bundle
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.7.0" }
-          $certPath = $null
-          $signtool = $null
-          $useLocalCert = -not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)
-          if ($useLocalCert) {
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.7.1" }
+          .\scripts\build_windows_bundle.ps1 -Tag $tag
+
+          if (-not [string]::IsNullOrWhiteSpace($env:WINDOWS_CERT_PFX_BASE64)) {
             $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
             [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
             $signtool = (Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+            .\.venv\Scripts\pyinstaller.exe --noconfirm --clean build.spec
+            $p = Start-Process -FilePath ".\dist\!Download\!Download.exe" -ArgumentList "--self-check" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Self-check failed with exit code $($p.ExitCode)" }
             if ($signtool) {
               & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "dist\!Download\!Download.exe"
             }
-          }
-          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
-          $iscc = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
-          if ($iscc -and (Test-Path $iscc)) {
-            & $iscc installer.iss
-          }
-          if ($useLocalCert -and $certPath -and $signtool) {
-            Get-ChildItem "dist\*.exe" | ForEach-Object {
-              & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+            $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+            $iscc = if ($isccCmd) { $isccCmd.Source } else { "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+            if ($iscc -and (Test-Path $iscc)) {
+              & $iscc installer.iss
+            }
+            if ($signtool) {
+              Get-ChildItem "dist\*.exe" | ForEach-Object {
+                & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $_.FullName
+              }
             }
             Remove-Item $certPath -Force -ErrorAction SilentlyContinue
+          } else {
+            Write-Host "Skipping unsigned PyInstaller/Inno .exe build to prevent Windows Smart App Control blocks."
           }
-          Compress-Archive -Path "dist\!Download" -DestinationPath "dist\!Download-Portable-$tag.zip" -Force
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-dist
           path: |
-            dist/*.exe
             dist/*.zip
+            dist/*.exe
 
   build-linux:
     runs-on: ubuntu-24.04
@@ -179,8 +175,8 @@ jobs:
 
       - name: Package Android APK artifacts
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.7.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.7.0"; fi
+          TAG="${GITHUB_REF_NAME:-v1.7.1}"
+          if [[ "$TAG" != v* ]]; then TAG="v1.7.1"; fi
           mkdir -p dist
           ARM64_APK=$(find android/app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           UNIV_APK=$(find android/app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
@@ -233,8 +229,8 @@ jobs:
 
       - name: Package .ipa archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.7.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.7.0"; fi
+          TAG="${GITHUB_REF_NAME:-v1.7.1}"
+          if [[ "$TAG" != v* ]]; then TAG="v1.7.1"; fi
           APP_BUNDLE="ios/build/DerivedData/Build/Products/Release-iphoneos/ExclaimDownload.app"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "Missing ExclaimDownload.app"
