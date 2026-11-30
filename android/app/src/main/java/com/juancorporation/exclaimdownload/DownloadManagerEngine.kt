@@ -270,6 +270,15 @@ class DownloadManagerEngine(private val app: DownloadApp) {
 
                 if (job.req.embedMetadata) {
                     addOption("--add-metadata")
+                    if (job.req.mode == "audio") {
+                        if (job.req.audioFormat in setOf("mp3", "m4a", "flac", "opus", "ogg")) {
+                            addOption("--embed-thumbnail")
+                            addOption("--convert-thumbnails", "jpg")
+                        }
+                        if (job.req.audioFormat == "mp3") {
+                            addOption("--postprocessor-args", "Metadata:-id3v2_version 3")
+                        }
+                    }
                 }
             }
 

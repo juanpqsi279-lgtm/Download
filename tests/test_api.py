@@ -883,6 +883,183 @@ def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, mon
         assert token in html_text, f"Missing {token} in index.html"
 
 
+def test_real_embedded_metadata_and_cover_across_formats(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    import json
+    import shutil
+    import subprocess
+    from app import library_service as lib
+    from app.config import resolve_binary
+
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "PLAYLISTS_FILE", tmp_path / "userdata" / "playlists.json")
+    dl_dir = tmp_path / "downloads"
+    dl_dir.mkdir(parents=True)
+    monkeypatch.setattr(lib, "get_download_dir", lambda: dl_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+
+    ffmpeg = resolve_binary("ffmpeg")
+    ffprobe = resolve_binary("ffprobe")
+    assert ffmpeg is not None and ffprobe is not None
+
+    cover_jpg = tmp_path / "cover.jpg"
+    proc_cov = subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=crimson:s=64x64:d=0.1", "-frames:v", "1", str(cover_jpg)],
+        capture_output=True,
+        check=False,
+    )
+    assert proc_cov.returncode == 0 and cover_jpg.is_file()
+    cover_b64 = "data:image/jpeg;base64," + base64.b64encode(cover_jpg.read_bytes()).decode("ascii")
+
+    specs = [
+        ("track.wav", []),
+        ("track.mp3", ["-c:a", "libmp3lame", "-q:a", "6"]),
+        ("track.flac", ["-c:a", "flac"]),
+        ("track.m4a", ["-c:a", "aac", "-b:a", "128k"]),
+        ("track.opus", ["-c:a", "libopus", "-b:a", "96k"]),
+    ]
+
+    for fname, codec_args in specs:
+        fpath = dl_dir / fname
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.4", *codec_args, str(fpath)],
+            capture_output=True,
+            check=False,
+        )
+        assert proc.returncode == 0 and fpath.is_file(), f"Failed generating {fname}"
+
+        item = lib.apply_audio_metadata(
+            fpath,
+            title="Cancion Real",
+            artist="Calibre Test",
+            album="Album Real",
+            year="2025",
+            genre="Regional",
+            track="2/12",
+            cover_base64=cover_b64,
+        )
+        assert item["title"] == "Cancion Real", fname
+        assert item["artist"] == "Calibre Test", fname
+        assert item["album"] == "Album Real", fname
+        assert item["year"] == "2025", fname
+        assert item["genre"] == "Regional", fname
+        assert item["track"] == "2/12", fname
+        assert item["has_cover"] is True, fname
+
+        # Delete any sidecar covers to prove metadata + cover live inside the file itself
+        shutil.rmtree(lib.USER_DATA_DIR / "covers", ignore_errors=True)
+        lib._invalidate_caches_for(fpath.resolve())
+
+        probe_proc = subprocess.run(
+            [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(fpath)],
+            capture_output=True,
+            check=False,
+        )
+        assert probe_proc.returncode == 0
+        probe = json.loads(probe_proc.stdout.decode("utf-8"))
+        streams = probe.get("streams") or []
+        has_embedded_pic = any(
+            (s.get("disposition") or {}).get("attached_pic") == 1 or s.get("codec_type") == "video"
+            for s in streams
+        )
+        assert has_embedded_pic, f"{fname} missing embedded cover stream in ffprobe"
+
+        extracted = lib.extract_embedded_cover(fpath)
+        assert extracted is not None and len(extracted[0]) > 64, f"{fname} extract_embedded_cover failed without sidecar"
+
+        # Batch edit (title=None, track=None, cover=None) must preserve embedded cover & existing title/track
+        if fpath.suffix.lower() in {".wav", ".opus"}:
+            re_item = lib.apply_audio_metadata(fpath, album="Album Editado")
+            assert re_item["album"] == "Album Editado", fname
+            assert re_item["title"] == "Cancion Real", fname
+            assert re_item["track"] == "2/12", fname
+            re_cov = lib.extract_embedded_cover(fpath)
+            assert re_cov is not None and len(re_cov[0]) > 64, f"{fname} lost cover after text-only edit"
+
+
+def test_download_options_embed_thumbnail_and_wav_finalize(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    from app import library_service as lib
+    from app.config import resolve_binary
+    from app.media_service import build_download_ydl_opts
+
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "PLAYLISTS_FILE", tmp_path / "userdata" / "playlists.json")
+    monkeypatch.setattr(lib, "get_download_dir", lambda: tmp_path / "downloads")
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+    (tmp_path / "downloads").mkdir()
+
+    for fmt in ("mp3", "m4a", "flac", "opus"):
+        req = DownloadRequest(
+            url="https://www.youtube.com/watch?v=abc123",
+            mode="audio",
+            audio_format=fmt,
+            audio_bitrate=192,
+            embed_metadata=True,
+        )
+        opts = build_download_ydl_opts(req, tmp_path, lambda _: None, lambda _: None)
+        assert opts.get("writethumbnail") is True
+        pp_keys = [p["key"] for p in opts.get("postprocessors", [])]
+        assert "FFmpegMetadata" in pp_keys
+        assert "EmbedThumbnail" in pp_keys
+        if fmt == "mp3":
+            assert opts.get("postprocessor_args", {}).get("metadata") == ["-id3v2_version", "3", "-write_id3v1", "1"]
+
+    wav_req = DownloadRequest(
+        url="https://www.youtube.com/watch?v=abc123",
+        mode="audio",
+        audio_format="wav",
+        embed_metadata=True,
+    )
+    wav_opts = build_download_ydl_opts(wav_req, tmp_path, lambda _: None, lambda _: None)
+    assert wav_opts.get("writethumbnail") is True
+    assert "EmbedThumbnail" not in [p["key"] for p in wav_opts.get("postprocessors", [])]
+
+    # Test finalize_downloaded_wav_metadata converts .webp thumb and writes ID3v2 + APIC into WAV
+    ffmpeg = resolve_binary("ffmpeg")
+    assert ffmpeg is not None
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    wav_file = job_dir / "01 - Pista Descargada.wav"
+    thumb_file = job_dir / "01 - Pista Descargada.jpg"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3", str(wav_file)],
+        check=True,
+    )
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=navy:s=64x64:d=0.1", "-frames:v", "1", str(thumb_file)],
+        check=True,
+    )
+
+    info_payload = {
+        "title": "Pista Descargada",
+        "artist": "Artista YT",
+        "album": "Disco Demo",
+        "upload_date": "20240510",
+        "genre": "Latin",
+        "track_number": 1,
+    }
+    lib.finalize_downloaded_wav_metadata(job_dir, [wav_file], info_payload)
+    assert not thumb_file.exists()
+
+    # Point get_download_dir to job_dir so is_allowed_media_path allows probing cover directly
+    monkeypatch.setattr(lib, "get_download_dir", lambda: job_dir)
+    st = wav_file.stat()
+    probed = lib._probe_media_tags(wav_file.resolve(), st.st_mtime_ns, st.st_size)
+    assert probed["title"] == "Pista Descargada"
+    assert probed["artist"] == "Artista YT"
+    assert probed["album"] == "Disco Demo"
+    assert probed["year"] == "2024"
+    assert probed["track"] == "1"
+    assert probed["has_cover"] is True
+    cov = lib.extract_embedded_cover(wav_file)
+    assert cov is not None and len(cov[0]) > 64
+
+
 
 
 

@@ -3,6 +3,7 @@ package com.juancorporation.exclaimdownload
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaMetadataRetriever
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -289,10 +290,6 @@ class MediaLibraryManager(private val app: DownloadApp) {
 
     fun extractCoverBytes(path: String): Pair<ByteArray, String>? {
         val src = resolveByPath(path) ?: return null
-        sidecarCoverFile(src.id)?.let { file ->
-            val mime = if (file.extension == "png") "image/png" else "image/jpeg"
-            return file.readBytes() to mime
-        }
         val mmr = MediaMetadataRetriever()
         val embedded = try {
             setDataSource(mmr, src)
@@ -310,6 +307,11 @@ class MediaLibraryManager(private val app: DownloadApp) {
             runCatching { mmr.release() }
         }
         if (embedded != null) return embedded
+
+        sidecarCoverFile(src.id)?.let { file ->
+            val mime = if (file.extension == "png") "image/png" else "image/jpeg"
+            return file.readBytes() to mime
+        }
 
         if (src.albumArtUri != null) {
             runCatching {
@@ -431,19 +433,113 @@ class MediaLibraryManager(private val app: DownloadApp) {
             openInputStream(src)?.use { inp -> tmpInput.outputStream().use { inp.copyTo(it) } }
                 ?: throw IOException("No se pudo leer el archivo original.")
 
+            var existingTitle: String? = null
+            var existingArtist: String? = null
+            var existingAlbum: String? = null
+            var existingYear: String? = null
+            var existingGenre: String? = null
+            var existingTrack: String? = null
+            var existingEmbeddedCover: Pair<ByteArray, String>? = null
+            val mmrExisting = MediaMetadataRetriever()
+            runCatching {
+                mmrExisting.setDataSource(tmpInput.absolutePath)
+                existingTitle = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.trim()
+                existingArtist = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.trim()
+                existingAlbum = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)?.trim()
+                existingYear = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)?.trim()
+                existingGenre = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_GENRE)?.trim()
+                existingTrack = mmrExisting.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)?.trim()
+                mmrExisting.embeddedPicture?.let { pic ->
+                    val mime = if (pic.size > 4 && pic[0] == 0x89.toByte() && pic[1] == 0x50.toByte()) "image/png" else "image/jpeg"
+                    existingEmbeddedCover = pic to mime
+                }
+            }
+            runCatching { mmrExisting.release() }
+
+            val mergedTitle = (title ?: existingTitle ?: "").trim()
+            val mergedArtist = (artist ?: existingArtist ?: "").trim()
+            val mergedAlbum = (album ?: existingAlbum ?: "").trim()
+            val mergedYear = (year ?: existingYear ?: "").trim()
+            val mergedGenre = (genre ?: existingGenre ?: "").trim()
+            val mergedTrack = (track ?: existingTrack ?: "").trim()
+            val effectiveCover = coverBytes
+                ?: existingEmbeddedCover
+                ?: sidecarCoverFile(src.id)?.let { f ->
+                    f.readBytes() to (if (f.extension == "png") "image/png" else "image/jpeg")
+                }
+
             val taggedFile: File
             if (src.ext == "mp3") {
                 writeId3v2Mp3(
                     srcFile = tmpInput,
                     dstFile = tmpOut,
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    year = year,
-                    genre = genre,
-                    track = track,
-                    coverBytes = coverBytes,
+                    title = mergedTitle,
+                    artist = mergedArtist,
+                    album = mergedAlbum,
+                    year = mergedYear,
+                    genre = mergedGenre,
+                    track = mergedTrack,
+                    coverBytes = coverBytes ?: existingEmbeddedCover,
                 )
+                taggedFile = tmpOut
+            } else if (src.ext == "wav") {
+                val wavBase = if (ffmpegCmd != null) {
+                    val wavFfmpegOut = File(tempDir, "riff.wav")
+                    val cmd = mutableListOf(ffmpegCmd.first, "-y", "-v", "error", "-i", tmpInput.absolutePath, "-map", "0:a:0", "-c:a", "copy")
+                    listOf("title" to title, "artist" to artist, "album" to album, "date" to year, "genre" to genre, "track" to track).forEach { (k, v) ->
+                        if (v != null) cmd.addAll(listOf("-metadata", "$k=${v.trim()}"))
+                    }
+                    cmd.add(wavFfmpegOut.absolutePath)
+                    val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                    if (ffmpegCmd.second != null) pb.environment()["LD_LIBRARY_PATH"] = ffmpegCmd.second!!
+                    val proc = pb.start()
+                    proc.inputStream.bufferedReader().use { it.readText() }
+                    if (proc.waitFor() == 0 && wavFfmpegOut.isFile && wavFfmpegOut.length() > 0L) wavFfmpegOut else tmpInput
+                } else {
+                    tmpInput
+                }
+                writeId3v2Wav(
+                    srcFile = wavBase,
+                    dstFile = tmpOut,
+                    title = mergedTitle,
+                    artist = mergedArtist,
+                    album = mergedAlbum,
+                    year = mergedYear,
+                    genre = mergedGenre,
+                    track = mergedTrack,
+                    coverBytes = effectiveCover,
+                )
+                taggedFile = tmpOut
+            } else if (ffmpegCmd != null && src.ext in setOf("opus", "ogg")) {
+                val metaTxt = File(tempDir, "vorbis_meta.txt")
+                writeFfmetadataFile(
+                    dest = metaTxt,
+                    title = mergedTitle,
+                    artist = mergedArtist,
+                    album = mergedAlbum,
+                    year = mergedYear,
+                    genre = mergedGenre,
+                    track = mergedTrack,
+                    coverBytes = effectiveCover,
+                )
+                val cmd = listOf(
+                    ffmpegCmd.first, "-y", "-v", "error",
+                    "-i", tmpInput.absolutePath,
+                    "-i", metaTxt.absolutePath,
+                    "-map", "0:a:0",
+                    "-c:a", "copy",
+                    "-map_metadata:s:a:0", "1",
+                    tmpOut.absolutePath,
+                )
+                val pb = ProcessBuilder(cmd).redirectErrorStream(true)
+                if (ffmpegCmd.second != null) {
+                    pb.environment()["LD_LIBRARY_PATH"] = ffmpegCmd.second!!
+                }
+                val proc = pb.start()
+                val err = proc.inputStream.bufferedReader().use { it.readText() }
+                if (proc.waitFor() != 0 || !tmpOut.isFile() || tmpOut.length() == 0L) {
+                    throw IOException(err.ifBlank { "No se pudieron escribir los metadatos con FFmpeg." })
+                }
                 taggedFile = tmpOut
             } else if (ffmpegCmd != null) {
                 val cmd = mutableListOf(ffmpegCmd.first, "-y", "-v", "error", "-i", tmpInput.absolutePath)
@@ -463,6 +559,9 @@ class MediaLibraryManager(private val app: DownloadApp) {
                             "-disposition:v:0", "attached_pic",
                         ),
                     )
+                    if (src.ext == "mp3") {
+                        cmd.addAll(listOf("-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"))
+                    }
                 } else if (supportsCover) {
                     cmd.addAll(listOf("-map", "0:a:0", "-map", "0:v?", "-c:a", "copy", "-c:v", "copy"))
                 } else {
@@ -470,6 +569,9 @@ class MediaLibraryManager(private val app: DownloadApp) {
                 }
                 listOf("title" to title, "artist" to artist, "album" to album, "date" to year, "genre" to genre, "track" to track).forEach { (k, v) ->
                     if (v != null) cmd.addAll(listOf("-metadata", "$k=${v.trim()}"))
+                }
+                if (!artist.isNullOrBlank()) {
+                    cmd.addAll(listOf("-metadata", "album_artist=${artist.trim()}"))
                 }
                 if (src.ext in setOf("m4a", "aac")) {
                     cmd.addAll(listOf("-movflags", "+faststart"))
@@ -495,6 +597,7 @@ class MediaLibraryManager(private val app: DownloadApp) {
                 runCatching {
                     taggedFile.copyTo(src.file, overwrite = true)
                     wroteFile = true
+                    MediaScannerConnection.scanFile(app, arrayOf(src.file.absolutePath), arrayOf(src.mime), null)
                 }
             } else if (src.contentUri != null) {
                 runCatching {
@@ -774,9 +877,7 @@ class MediaLibraryManager(private val app: DownloadApp) {
         return null
     }
 
-    private fun writeId3v2Mp3(
-        srcFile: File,
-        dstFile: File,
+    private fun buildId3v2TagBytes(
         title: String?,
         artist: String?,
         album: String?,
@@ -784,18 +885,7 @@ class MediaLibraryManager(private val app: DownloadApp) {
         genre: String?,
         track: String?,
         coverBytes: Pair<ByteArray, String>?,
-    ) {
-        val raw = srcFile.readBytes()
-        var audioOffset = 0
-        if (raw.size >= 10 && raw[0] == 'I'.code.toByte() && raw[1] == 'D'.code.toByte() && raw[2] == '3'.code.toByte()) {
-            val tagSize = ((raw[6].toInt() and 0x7F) shl 21) or
-                ((raw[7].toInt() and 0x7F) shl 14) or
-                ((raw[8].toInt() and 0x7F) shl 7) or
-                (raw[9].toInt() and 0x7F)
-            val hasFooter = (raw[5].toInt() and 0x10) != 0
-            audioOffset = (10 + tagSize + if (hasFooter) 10 else 0).coerceAtMost(raw.size)
-        }
-
+    ): ByteArray {
         val frames = ByteArrayOutputStream()
         fun addTextFrame(frameId: String, value: String?) {
             val cleaned = value?.trim().orEmpty()
@@ -812,12 +902,14 @@ class MediaLibraryManager(private val app: DownloadApp) {
 
         addTextFrame("TIT2", title)
         addTextFrame("TPE1", artist)
+        addTextFrame("TPE2", artist)
         addTextFrame("TALB", album)
-        addTextFrame("TYER", year)
+        val yearDigits = Regex("""\d{4}""").find(year?.trim().orEmpty())?.value ?: year?.trim()
+        addTextFrame("TYER", yearDigits)
         addTextFrame("TCON", genre)
         addTextFrame("TRCK", track)
 
-        if (coverBytes != null) {
+        if (coverBytes != null && coverBytes.first.size > 32) {
             val (img, mime) = coverBytes
             val mimeAscii = mime.toByteArray(StandardCharsets.US_ASCII)
             val apicPayload = ByteArrayOutputStream().apply {
@@ -842,13 +934,194 @@ class MediaLibraryManager(private val app: DownloadApp) {
             ((sz shr 7) and 0x7F).toByte(),
             (sz and 0x7F).toByte(),
         )
+        return ByteArrayOutputStream().apply {
+            write("ID3".toByteArray(StandardCharsets.US_ASCII))
+            write(byteArrayOf(3, 0, 0))
+            write(syncSafe)
+            write(frameData)
+        }.toByteArray()
+    }
+
+    private fun writeId3v2Mp3(
+        srcFile: File,
+        dstFile: File,
+        title: String?,
+        artist: String?,
+        album: String?,
+        year: String?,
+        genre: String?,
+        track: String?,
+        coverBytes: Pair<ByteArray, String>?,
+    ) {
+        val raw = srcFile.readBytes()
+        var audioOffset = 0
+        if (raw.size >= 10 && raw[0] == 'I'.code.toByte() && raw[1] == 'D'.code.toByte() && raw[2] == '3'.code.toByte()) {
+            val tagSize = ((raw[6].toInt() and 0x7F) shl 21) or
+                ((raw[7].toInt() and 0x7F) shl 14) or
+                ((raw[8].toInt() and 0x7F) shl 7) or
+                (raw[9].toInt() and 0x7F)
+            val hasFooter = (raw[5].toInt() and 0x10) != 0
+            audioOffset = (10 + tagSize + if (hasFooter) 10 else 0).coerceAtMost(raw.size)
+        }
+        val tag = buildId3v2TagBytes(title, artist, album, year, genre, track, coverBytes)
         dstFile.outputStream().use { out ->
-            out.write("ID3".toByteArray(StandardCharsets.US_ASCII))
-            out.write(byteArrayOf(3, 0, 0))
-            out.write(syncSafe)
-            out.write(frameData)
+            out.write(tag)
             out.write(raw, audioOffset, raw.size - audioOffset)
         }
+    }
+
+    private fun extractExistingWavApic(raw: ByteArray): Pair<ByteArray, String>? {
+        if (raw.size < 12) return null
+        val riff = String(raw, 0, 4, StandardCharsets.US_ASCII)
+        val wave = String(raw, 8, 4, StandardCharsets.US_ASCII)
+        if (riff != "RIFF" || wave != "WAVE") return null
+        var pos = 12
+        while (pos + 8 <= raw.size) {
+            val cid = String(raw, pos, 4, StandardCharsets.US_ASCII)
+            val csize = ByteBuffer.wrap(raw, pos + 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int and 0x7FFFFFFF
+            val cstart = pos + 8
+            val cend = (cstart + csize).coerceAtMost(raw.size)
+            if (cid.equals("id3 ", ignoreCase = true) && cend - cstart > 10) {
+                val tag = raw.copyOfRange(cstart, cend)
+                if (tag[0] == 'I'.code.toByte() && tag[1] == 'D'.code.toByte() && tag[2] == '3'.code.toByte()) {
+                    var fpos = 10
+                    val ver = tag[3].toInt()
+                    while (fpos + 10 <= tag.size) {
+                        val fid = String(tag, fpos, 4, StandardCharsets.US_ASCII)
+                        val fsz = ByteBuffer.wrap(tag, fpos + 4, 4).order(java.nio.ByteOrder.BIG_ENDIAN).int
+                        val rawSz = if (ver == 4) {
+                            ((tag[fpos + 4].toInt() and 0x7F) shl 21) or ((tag[fpos + 5].toInt() and 0x7F) shl 14) or
+                                ((tag[fpos + 6].toInt() and 0x7F) shl 7) or (tag[fpos + 7].toInt() and 0x7F)
+                        } else fsz
+                        fpos += 10
+                        if (rawSz <= 0 || fpos + rawSz > tag.size) break
+                        if (fid == "APIC" && rawSz > 5) {
+                            val enc = tag[fpos].toInt() and 0xFF
+                            var mEnd = fpos + 1
+                            while (mEnd < fpos + rawSz && tag[mEnd] != 0.toByte()) mEnd++
+                            val mime = String(tag, fpos + 1, mEnd - (fpos + 1), StandardCharsets.US_ASCII).ifBlank { "image/jpeg" }
+                            var dpos = mEnd + 2
+                            if (enc == 1 || enc == 2) {
+                                while (dpos + 1 < fpos + rawSz && !(tag[dpos] == 0.toByte() && tag[dpos + 1] == 0.toByte())) dpos += 2
+                                dpos += 2
+                            } else {
+                                while (dpos < fpos + rawSz && tag[dpos] != 0.toByte()) dpos++
+                                dpos++
+                            }
+                            if (dpos < fpos + rawSz) {
+                                return tag.copyOfRange(dpos, fpos + rawSz) to mime
+                            }
+                        }
+                        fpos += rawSz
+                    }
+                }
+            }
+            pos = cend + (csize and 1)
+        }
+        return null
+    }
+
+    private fun writeId3v2Wav(
+        srcFile: File,
+        dstFile: File,
+        title: String?,
+        artist: String?,
+        album: String?,
+        year: String?,
+        genre: String?,
+        track: String?,
+        coverBytes: Pair<ByteArray, String>?,
+    ) {
+        val raw = srcFile.readBytes()
+        if (raw.size < 12 || String(raw, 0, 4, StandardCharsets.US_ASCII) != "RIFF" || String(raw, 8, 4, StandardCharsets.US_ASCII) != "WAVE") {
+            srcFile.copyTo(dstFile, overwrite = true)
+            return
+        }
+        val resolvedCover = coverBytes ?: extractExistingWavApic(raw)
+        val out = ByteArrayOutputStream()
+        out.write(raw, 0, 12)
+        var pos = 12
+        while (pos + 8 <= raw.size) {
+            val cid = String(raw, pos, 4, StandardCharsets.US_ASCII)
+            val csize = ByteBuffer.wrap(raw, pos + 4, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).int and 0x7FFFFFFF
+            val cstart = pos + 8
+            val cend = (cstart + csize).coerceAtMost(raw.size)
+            val paddedEnd = (cend + (csize and 1)).coerceAtMost(raw.size)
+            if (!cid.equals("id3 ", ignoreCase = true)) {
+                val len = cend - cstart
+                out.write(raw, pos, 4)
+                out.write(ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(len).array())
+                out.write(raw, cstart, len)
+                if ((len and 1) == 1) out.write(0)
+            }
+            pos = paddedEnd
+        }
+
+        val tag = buildId3v2TagBytes(title, artist, album, year, genre, track, resolvedCover)
+        if ((out.size() and 1) == 1) out.write(0)
+        out.write("id3 ".toByteArray(StandardCharsets.US_ASCII))
+        out.write(ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(tag.size).array())
+        out.write(tag)
+        if ((tag.size and 1) == 1) out.write(0)
+
+        val finalBytes = out.toByteArray()
+        val riffSize = ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(finalBytes.size - 8).array()
+        System.arraycopy(riffSize, 0, finalBytes, 4, 4)
+        dstFile.writeBytes(finalBytes)
+    }
+
+    private fun escapeFfmetadata(value: String): String = buildString {
+        for (ch in value) {
+            when (ch) {
+                '\\', '=', ';', '#', '\n' -> append('\\').append(ch)
+                '\r' -> {}
+                else -> append(ch)
+            }
+        }
+    }
+
+    private fun writeFfmetadataFile(
+        dest: File,
+        title: String,
+        artist: String,
+        album: String,
+        year: String,
+        genre: String,
+        track: String,
+        coverBytes: Pair<ByteArray, String>?,
+    ) {
+        val pairs = linkedMapOf(
+            "TITLE" to title,
+            "ARTIST" to artist,
+            "ALBUM_ARTIST" to artist,
+            "ALBUM" to album,
+            "DATE" to year,
+            "GENRE" to genre,
+            "TRACKNUMBER" to track,
+        )
+        if (coverBytes != null && coverBytes.first.size > 32) {
+            val mime = coverBytes.second.lowercase(Locale.ROOT).let { if ("png" in it) "image/png" else "image/jpeg" }
+            val mimeBytes = mime.toByteArray(StandardCharsets.US_ASCII)
+            val block = ByteArrayOutputStream().apply {
+                write(ByteBuffer.allocate(4).putInt(3).array())
+                write(ByteBuffer.allocate(4).putInt(mimeBytes.size).array())
+                write(mimeBytes)
+                write(ByteBuffer.allocate(4).putInt(0).array())
+                write(ByteBuffer.allocate(4).putInt(0).array())
+                write(ByteBuffer.allocate(4).putInt(0).array())
+                write(ByteBuffer.allocate(4).putInt(0).array())
+                write(ByteBuffer.allocate(4).putInt(0).array())
+                write(ByteBuffer.allocate(4).putInt(coverBytes.first.size).array())
+                write(coverBytes.first)
+            }.toByteArray()
+            pairs["METADATA_BLOCK_PICTURE"] = Base64.encodeToString(block, Base64.NO_WRAP)
+        }
+        val lines = mutableListOf(";FFMETADATA1")
+        pairs.forEach { (k, v) ->
+            val cleaned = v.trim()
+            if (cleaned.isNotEmpty()) lines.add("${escapeFfmetadata(k)}=${escapeFfmetadata(cleaned)}")
+        }
+        dest.writeText(lines.joinToString("\n") + "\n", StandardCharsets.UTF_8)
     }
 
     private fun normalizeFolderPath(rawRel: String?, fallback: String): Pair<String, String> {

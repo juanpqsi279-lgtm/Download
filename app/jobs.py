@@ -427,6 +427,8 @@ class JobManager:
                     stage = f"Convirtiendo audio a {req.audio_format.upper()}..."
                 elif "merger" in postprocessor:
                     stage = f"Uniendo video y audio en {req.container.upper()}..."
+                elif "embedthumbnail" in postprocessor:
+                    stage = "Incrustando carátula..."
                 elif "metadata" in postprocessor:
                     stage = "Escribiendo metadatos..."
                 else:
@@ -449,6 +451,10 @@ class JobManager:
 
             if req.is_playlist:
                 files = find_output_files(job_dir)
+                if req.mode == "audio" and req.embed_metadata and req.audio_format == "wav":
+                    from app.library_service import finalize_downloaded_wav_metadata
+
+                    finalize_downloaded_wav_metadata(job_dir, files, info if isinstance(info, dict) else None)
                 folder_name = sanitize_folder_name(
                     (info.get("title") if isinstance(info, dict) else None) or req.title_hint or "Playlist"
                 )
@@ -510,6 +516,10 @@ class JobManager:
                     info = entries[0]
 
             output_file = find_output_file(job_dir, last_postprocessed_file[0])
+            if req.mode == "audio" and req.embed_metadata and req.audio_format == "wav":
+                from app.library_service import finalize_downloaded_wav_metadata
+
+                finalize_downloaded_wav_metadata(job_dir, [output_file], info if isinstance(info, dict) else None)
             is_persistent = False
             saved_path = None
 

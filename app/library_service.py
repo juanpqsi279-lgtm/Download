@@ -8,6 +8,7 @@ import json
 import mimetypes
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -149,6 +150,18 @@ def _save_sidecar_cover(resolved: Path, image_bytes: bytes, ext_hint: str = ".jp
     target = cdir / f"{key}{ext}"
     target.write_bytes(image_bytes)
     return target
+
+
+def _delete_sidecar_cover(resolved: Path) -> None:
+    cdir = _covers_dir()
+    key = _sidecar_cover_key(resolved)
+    for ext in (".jpg", ".png"):
+        cand = cdir / f"{key}{ext}"
+        if cand.is_file():
+            try:
+                cand.unlink()
+            except OSError:
+                pass
 
 
 def _find_folder_cover(dir_path: Path) -> Path | None:
@@ -443,11 +456,17 @@ def _probe_media_tags(path: Path, st_mtime_ns: int, st_size: int) -> dict[str, A
             if proc.returncode == 0 and proc.stdout:
                 data = json.loads(proc.stdout.decode("utf-8", errors="ignore"))
                 fmt = data.get("format") or {}
-                tags = {
-                    str(k).lower(): str(v).strip()
-                    for k, v in (fmt.get("tags") or {}).items()
-                    if v is not None and str(v).strip()
-                }
+                streams = data.get("streams") or []
+                tags: dict[str, str] = {}
+                for stream in streams:
+                    if stream.get("codec_type") == "audio":
+                        for k, v in (stream.get("tags") or {}).items():
+                            if v is not None and str(v).strip():
+                                tags.setdefault(str(k).lower(), str(v).strip())
+                for k, v in (fmt.get("tags") or {}).items():
+                    if v is not None and str(v).strip():
+                        tags[str(k).lower()] = str(v).strip()
+
                 dur_raw = fmt.get("duration")
                 if dur_raw is not None:
                     try:
@@ -469,9 +488,8 @@ def _probe_media_tags(path: Path, st_mtime_ns: int, st_size: int) -> dict[str, A
                     year_match = re.search(r"\d{4}", raw_date)
                     result["year"] = year_match.group(0) if year_match else raw_date[:16]
                 result["genre"] = tags.get("genre") or None
-                result["track"] = tags.get("track") or None
+                result["track"] = tags.get("track") or tags.get("tracknumber") or None
 
-                streams = data.get("streams") or []
                 is_audio = path.suffix.lower() in AUDIO_EXTS
                 for stream in streams:
                     disp = stream.get("disposition") or {}
@@ -630,16 +648,11 @@ def scan_library(scope: str = "all") -> list[dict[str, Any]]:
 
 
 def extract_embedded_cover(path: Path) -> tuple[bytes, str] | None:
-    """Extract cover art from sidecar store, embedded tags, or folder cover image."""
+    """Extract cover art from embedded tags first, falling back to sidecar store or folder cover."""
     if not is_allowed_media_path(path) or not path.is_file():
         return None
     resolved = path.resolve()
     mtime_ns = resolved.stat().st_mtime_ns
-
-    sidecar = _find_sidecar_cover(resolved)
-    if sidecar is not None:
-        mime = "image/png" if sidecar.suffix.lower() == ".png" else "image/jpeg"
-        return (sidecar.read_bytes(), mime)
 
     cache_key = (str(resolved), mtime_ns)
     with _state_lock:
@@ -694,6 +707,12 @@ def extract_embedded_cover(path: Path) -> tuple[bytes, str] | None:
                     break
             except Exception:
                 cover_result = None
+
+    if cover_result is None:
+        sidecar = _find_sidecar_cover(resolved)
+        if sidecar is not None:
+            mime = "image/png" if sidecar.suffix.lower() == ".png" else "image/jpeg"
+            cover_result = (sidecar.read_bytes(), mime)
 
     if cover_result is None:
         folder_cov = _find_folder_cover(resolved.parent)
@@ -834,6 +853,445 @@ def _invalidate_caches_for(resolved: Path) -> None:
             _cover_cache.pop(k, None)
 
 
+def _detect_image_mime(image_bytes: bytes, fallback_ext: str = ".jpg") -> str:
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
+        return "image/webp"
+    return "image/png" if "png" in fallback_ext.lower() else "image/jpeg"
+
+
+def _convert_image_to_jpeg(image_bytes: bytes, src_ext: str = ".webp") -> bytes | None:
+    ffmpeg = resolve_binary("ffmpeg")
+    if not ffmpeg:
+        return None
+    tmp_dir = Path(tempfile.mkdtemp(prefix="exclaim_cov_"))
+    try:
+        src = tmp_dir / f"in{src_ext if src_ext.startswith('.') else '.' + src_ext}"
+        dst = tmp_dir / "out.jpg"
+        src.write_bytes(image_bytes)
+        proc = subprocess.run(
+            [ffmpeg, "-y", "-v", "error", "-i", str(src), "-frames:v", "1", "-q:v", "2", str(dst)],
+            **_subprocess_kwargs(),
+        )
+        if proc.returncode == 0 and dst.is_file() and dst.stat().st_size > 32:
+            return dst.read_bytes()
+    except Exception:
+        pass
+    finally:
+        for child in tmp_dir.glob("*"):
+            try:
+                child.unlink()
+            except OSError:
+                pass
+        try:
+            tmp_dir.rmdir()
+        except OSError:
+            pass
+    return None
+
+
+def _replace_file_with_retry(src_tmp: Path, dst_target: Path) -> None:
+    last_exc: PermissionError | None = None
+    for attempt in range(4):
+        try:
+            os.replace(src_tmp, dst_target)
+            return
+        except PermissionError as exc:
+            last_exc = exc
+            if attempt < 3:
+                time.sleep(0.15)
+    raise RuntimeError("El archivo está en uso; pausa la reproducción e inténtalo de nuevo.") from last_exc
+
+
+def _decode_synchsafe(raw4: bytes) -> int:
+    return ((raw4[0] & 0x7F) << 21) | ((raw4[1] & 0x7F) << 14) | ((raw4[2] & 0x7F) << 7) | (raw4[3] & 0x7F)
+
+
+def _encode_synchsafe(size: int) -> bytes:
+    return bytes([
+        (size >> 21) & 0x7F,
+        (size >> 14) & 0x7F,
+        (size >> 7) & 0x7F,
+        size & 0x7F,
+    ])
+
+
+def _extract_apic_from_id3(tag_bytes: bytes) -> tuple[bytes, str] | None:
+    if len(tag_bytes) < 10 or tag_bytes[:3] != b"ID3":
+        return None
+    major_ver = tag_bytes[3]
+    if major_ver not in (3, 4):
+        return None
+    tag_size = _decode_synchsafe(tag_bytes[6:10])
+    pos = 10
+    if tag_bytes[5] & 0x40 and pos + 4 <= len(tag_bytes):
+        ext_hdr = _decode_synchsafe(tag_bytes[pos : pos + 4]) if major_ver == 4 else struct.unpack_from(">I", tag_bytes, pos)[0]
+        pos += ext_hdr if major_ver == 4 else ext_hdr + 4
+    limit = min(len(tag_bytes), 10 + tag_size)
+
+    while pos + 10 <= limit:
+        fid = tag_bytes[pos : pos + 4]
+        if fid == b"\x00\x00\x00\x00" or not all(65 <= b <= 90 or 48 <= b <= 57 for b in fid):
+            break
+        raw_sz = tag_bytes[pos + 4 : pos + 8]
+        frame_size = _decode_synchsafe(raw_sz) if major_ver == 4 else struct.unpack_from(">I", raw_sz, 0)[0]
+        pos += 10
+        if frame_size <= 0 or pos + frame_size > limit:
+            break
+        payload = tag_bytes[pos : pos + frame_size]
+        pos += frame_size
+        if fid != b"APIC" or len(payload) < 5:
+            continue
+
+        enc = payload[0]
+        nul_mime = payload.find(b"\x00", 1)
+        if nul_mime < 0 or nul_mime + 2 >= len(payload):
+            continue
+        mime = payload[1:nul_mime].decode("ascii", errors="ignore").strip().lower() or "image/jpeg"
+        dpos = nul_mime + 2  # skip \x00 + picture type byte
+        if enc in (1, 2):
+            end_desc = dpos
+            found = False
+            while end_desc + 1 < len(payload):
+                if payload[end_desc] == 0 and payload[end_desc + 1] == 0:
+                    dpos = end_desc + 2
+                    found = True
+                    break
+                end_desc += 2
+            if not found:
+                continue
+        else:
+            nul_desc = payload.find(b"\x00", dpos)
+            if nul_desc < 0:
+                continue
+            dpos = nul_desc + 1
+        img = payload[dpos:]
+        if len(img) > 32:
+            return (img, mime)
+    return None
+
+
+def _extract_existing_wav_apic(wav_bytes: bytes) -> tuple[bytes, str] | None:
+    if len(wav_bytes) < 12 or wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+        return None
+    pos = 12
+    total = len(wav_bytes)
+    while pos + 8 <= total:
+        cid = wav_bytes[pos : pos + 4]
+        csize = struct.unpack_from("<I", wav_bytes, pos + 4)[0]
+        cstart = pos + 8
+        cend = min(total, cstart + csize)
+        if cid.lower() == b"id3 ":
+            apic = _extract_apic_from_id3(wav_bytes[cstart:cend])
+            if apic is not None:
+                return apic
+        pos = cend + (csize & 1)
+    return None
+
+
+def _build_id3v23_tag(
+    *,
+    title: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    year: str | None = None,
+    genre: str | None = None,
+    track: str | None = None,
+    cover_bytes: bytes | None = None,
+    cover_mime: str | None = None,
+) -> bytes:
+    frames = bytearray()
+
+    def _append_frame(fid: str, payload: bytes) -> None:
+        frames.extend(fid.encode("ascii"))
+        frames.extend(struct.pack(">I", len(payload)))
+        frames.extend(b"\x00\x00")
+        frames.extend(payload)
+
+    def _add_text(fid: str, value: str | None) -> None:
+        cleaned = (value or "").strip()
+        if not cleaned:
+            return
+        _append_frame(fid, b"\x01" + cleaned.encode("utf-16"))
+
+    _add_text("TIT2", title)
+    _add_text("TPE1", artist)
+    _add_text("TPE2", artist)
+    _add_text("TALB", album)
+    year_cleaned = (year or "").strip()
+    if year_cleaned:
+        ym = re.search(r"\d{4}", year_cleaned)
+        _add_text("TYER", ym.group(0) if ym else year_cleaned[:16])
+    _add_text("TCON", genre)
+    _add_text("TRCK", track)
+
+    if cover_bytes and len(cover_bytes) > 32:
+        mime = (cover_mime or _detect_image_mime(cover_bytes)).strip().lower()
+        if mime not in {"image/jpeg", "image/png"}:
+            converted = _convert_image_to_jpeg(cover_bytes)
+            if converted:
+                cover_bytes = converted
+                mime = "image/jpeg"
+        apic_payload = b"\x00" + mime.encode("ascii", errors="ignore") + b"\x00\x03\x00" + cover_bytes
+        _append_frame("APIC", apic_payload)
+
+    return b"ID3\x03\x00\x00" + _encode_synchsafe(len(frames)) + bytes(frames)
+
+
+def embed_id3v2_into_wav(
+    wav_path: Path,
+    *,
+    title: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    year: str | None = None,
+    genre: str | None = None,
+    track: str | None = None,
+    cover_bytes: bytes | None = None,
+    cover_mime: str | None = None,
+) -> None:
+    """Write or replace an ID3v2.3 RIFF 'id3 ' chunk (text tags + APIC cover) in a WAV file."""
+    raw = wav_path.read_bytes()
+    if len(raw) < 12 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
+        raise ValueError("El archivo WAV no tiene una cabecera RIFF válida.")
+
+    if cover_bytes is None:
+        existing_apic = _extract_existing_wav_apic(raw)
+        if existing_apic is not None:
+            cover_bytes, cover_mime = existing_apic
+
+    out = bytearray(raw[:12])
+    pos = 12
+    total = len(raw)
+    while pos + 8 <= total:
+        cid = raw[pos : pos + 4]
+        csize = struct.unpack_from("<I", raw, pos + 4)[0]
+        cstart = pos + 8
+        cend = min(total, cstart + csize)
+        padded_end = min(total, cend + (csize & 1))
+        if cid.lower() != b"id3 ":
+            chunk_body = raw[cstart:cend]
+            out.extend(cid)
+            out.extend(struct.pack("<I", len(chunk_body)))
+            out.extend(chunk_body)
+            if len(chunk_body) % 2 == 1:
+                out.append(0)
+        pos = padded_end
+
+    id3_tag = _build_id3v23_tag(
+        title=title,
+        artist=artist,
+        album=album,
+        year=year,
+        genre=genre,
+        track=track,
+        cover_bytes=cover_bytes,
+        cover_mime=cover_mime,
+    )
+    if len(out) % 2 == 1:
+        out.append(0)
+    out.extend(b"id3 ")
+    out.extend(struct.pack("<I", len(id3_tag)))
+    out.extend(id3_tag)
+    if len(id3_tag) % 2 == 1:
+        out.append(0)
+
+    struct.pack_into("<I", out, 4, len(out) - 8)
+
+    tmp_wav = wav_path.with_name(f"{wav_path.stem}.id3_tmp{wav_path.suffix}")
+    try:
+        tmp_wav.write_bytes(bytes(out))
+        _replace_file_with_retry(tmp_wav, wav_path)
+    finally:
+        if tmp_wav.exists():
+            try:
+                tmp_wav.unlink()
+            except OSError:
+                pass
+
+
+def finalize_downloaded_wav_metadata(
+    job_dir: Path,
+    files: list[Path],
+    info: dict[str, Any] | None = None,
+) -> None:
+    """Embed downloaded thumbnails and fallback tags as ID3v2.3 ('id3 ') chunks into WAV downloads."""
+    if not job_dir.is_dir():
+        return
+
+    thumb_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    thumb_files = [
+        p for p in job_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in thumb_exts
+    ]
+    thumb_by_stem: dict[str, Path] = {p.stem: p for p in thumb_files}
+
+    entries: list[dict[str, Any]] = []
+    playlist_album = ""
+    if isinstance(info, dict):
+        if info.get("_type") == "playlist":
+            playlist_album = str(info.get("title") or "").strip()
+            entries = [e for e in (info.get("entries") or []) if isinstance(e, dict)]
+        else:
+            entries = [info]
+
+    for media_path in files:
+        if not media_path.is_file() or media_path.suffix.lower() != ".wav":
+            continue
+
+        matched_thumb = thumb_by_stem.get(media_path.stem)
+        if matched_thumb is None and len(thumb_files) == 1 and len(files) == 1:
+            matched_thumb = thumb_files[0]
+
+        cover_bytes: bytes | None = None
+        cover_mime: str | None = None
+        if matched_thumb is not None and matched_thumb.is_file():
+            raw_img = matched_thumb.read_bytes()
+            if len(raw_img) > 32:
+                detected_mime = _detect_image_mime(raw_img, matched_thumb.suffix)
+                if detected_mime in {"image/jpeg", "image/png"}:
+                    cover_bytes = raw_img
+                    cover_mime = detected_mime
+                else:
+                    converted = _convert_image_to_jpeg(raw_img, matched_thumb.suffix)
+                    if converted:
+                        cover_bytes = converted
+                        cover_mime = "image/jpeg"
+
+        st = media_path.stat()
+        probed = _probe_media_tags(media_path, st.st_mtime_ns, st.st_size)
+
+        matched_entry: dict[str, Any] = {}
+        if len(entries) == 1:
+            matched_entry = entries[0]
+        elif entries:
+            stem_lower = media_path.stem.lower()
+            for idx, entry in enumerate(entries, start=1):
+                entry_title = str(entry.get("title") or "").strip().lower()
+                if entry_title and entry_title in stem_lower:
+                    matched_entry = entry
+                    break
+                if stem_lower.startswith(f"{idx:02d} - "):
+                    matched_entry = entry
+                    break
+
+        rel_year = ""
+        if matched_entry.get("release_year"):
+            rel_year = str(matched_entry["release_year"])
+        elif matched_entry.get("upload_date"):
+            rel_year = str(matched_entry["upload_date"])[:4]
+
+        track_fallback = ""
+        if matched_entry.get("track_number"):
+            track_fallback = str(matched_entry["track_number"])
+        elif matched_entry.get("playlist_index"):
+            track_fallback = str(matched_entry["playlist_index"])
+
+        title_val = str(probed.get("title") or matched_entry.get("track") or matched_entry.get("title") or media_path.stem).strip()
+        artist_val = str(
+            probed.get("artist")
+            or matched_entry.get("artist")
+            or matched_entry.get("creator")
+            or matched_entry.get("uploader")
+            or matched_entry.get("channel")
+            or ""
+        ).strip()
+        album_val = str(probed.get("album") or matched_entry.get("album") or playlist_album or "").strip()
+        year_val = str(probed.get("year") or rel_year or "").strip()
+        genre_val = str(probed.get("genre") or matched_entry.get("genre") or "").strip()
+        track_val = str(probed.get("track") or track_fallback or "").strip()
+
+        embed_id3v2_into_wav(
+            media_path,
+            title=title_val,
+            artist=artist_val,
+            album=album_val,
+            year=year_val,
+            genre=genre_val,
+            track=track_val,
+            cover_bytes=cover_bytes,
+            cover_mime=cover_mime,
+        )
+
+    for tfile in thumb_files:
+        try:
+            tfile.unlink()
+        except OSError:
+            pass
+
+
+def _build_flac_picture_b64(cover_bytes: bytes, cover_mime: str) -> str:
+    mime = (cover_mime or _detect_image_mime(cover_bytes)).strip().lower()
+    if mime not in {"image/jpeg", "image/png"}:
+        converted = _convert_image_to_jpeg(cover_bytes)
+        if converted:
+            cover_bytes = converted
+            mime = "image/jpeg"
+    mime_b = mime.encode("ascii", errors="ignore")
+    block = (
+        struct.pack(">II", 3, len(mime_b))
+        + mime_b
+        + struct.pack(">I", 0)
+        + struct.pack(">IIIII", 0, 0, 0, 0, len(cover_bytes))
+        + cover_bytes
+    )
+    return base64.b64encode(block).decode("ascii")
+
+
+def _escape_ffmetadata(value: str) -> str:
+    out: list[str] = []
+    for ch in value:
+        if ch in {"\\", "=", ";", "#", "\n"}:
+            out.append("\\" + ch)
+        elif ch == "\r":
+            continue
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def _write_ffmetadata_file(dest: Path, tags: dict[str, str]) -> None:
+    lines = [";FFMETADATA1"]
+    for key, val in tags.items():
+        cleaned = (val or "").strip()
+        if cleaned:
+            lines.append(f"{_escape_ffmetadata(key)}={_escape_ffmetadata(cleaned)}")
+    dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _extract_ffmpeg_cover_bytes(media_path: Path) -> tuple[bytes, str] | None:
+    ffmpeg = resolve_binary("ffmpeg")
+    if not ffmpeg:
+        return None
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg,
+                "-v",
+                "error",
+                "-i",
+                str(media_path),
+                "-an",
+                "-vcodec",
+                "mjpeg",
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-",
+            ],
+            **_subprocess_kwargs(),
+        )
+        if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 64:
+            return (proc.stdout, "image/jpeg")
+    except Exception:
+        pass
+    return None
+
+
 def apply_audio_metadata(
     path: Path,
     *,
@@ -846,7 +1304,7 @@ def apply_audio_metadata(
     cover_url: str | None = None,
     cover_base64: str | None = None,
 ) -> dict[str, Any]:
-    """Write ID3 / MP4 / Vorbis / RIFF tags and embed or sidecar cover art into a local audio file."""
+    """Write ID3 / MP4 / Vorbis / RIFF tags and embed cover art directly inside a local audio file."""
     if not is_allowed_media_path(path):
         raise PermissionError("Ruta de archivo fuera de las carpetas permitidas.")
     resolved = path.resolve()
@@ -860,51 +1318,156 @@ def apply_audio_metadata(
     if not ffmpeg:
         raise RuntimeError("FFmpeg no está disponible para guardar metadatos.")
 
-    supports_cover = ext in {".mp3", ".m4a", ".aac", ".flac"}
+    stat = resolved.stat()
+    existing_tags = _probe_media_tags(resolved, stat.st_mtime_ns, stat.st_size)
+
+    def _pick(new_val: str | None, existing_key: str) -> str:
+        if new_val is not None:
+            return new_val.strip()
+        return str(existing_tags.get(existing_key) or "").strip()
+
+    merged_title = _pick(title, "title")
+    merged_artist = _pick(artist, "artist")
+    merged_album = _pick(album, "album")
+    merged_year = _pick(year, "year")
+    merged_genre = _pick(genre, "genre")
+    merged_track = _pick(track, "track")
+
     tmp_dir = Path(tempfile.mkdtemp(prefix="exclaim_tag_"))
     tmp_out = resolved.with_name(f"{resolved.stem}.tagging_tmp{resolved.suffix}")
 
     try:
         cover_file = _resolve_cover_temp_file(cover_url, cover_base64, tmp_dir)
+        cover_bytes: bytes | None = None
+        cover_mime: str | None = None
+
         if cover_file is not None:
-            _save_sidecar_cover(resolved, cover_file.read_bytes(), cover_file.suffix)
-
-        cmd: list[str] = [ffmpeg, "-y", "-v", "error", "-i", str(resolved)]
-        if supports_cover and cover_file is not None:
-            is_jpeg = cover_file.suffix.lower() in {".jpg", ".jpeg"}
-            vcodec_args = ["-c:v", "copy"] if is_jpeg else ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p"]
-            cmd.extend(["-i", str(cover_file), "-map", "0:a:0", "-map", "1:v:0", "-c:a", "copy", *vcodec_args, "-disposition:v:0", "attached_pic"])
-        elif supports_cover:
-            cmd.extend(["-map", "0:a:0", "-map", "0:v?", "-c:a", "copy", "-c:v", "copy"])
+            cover_bytes = cover_file.read_bytes()
+            cover_mime = _detect_image_mime(cover_bytes, cover_file.suffix)
         else:
-            cmd.extend(["-map", "0:a:0", "-c:a", "copy"])
+            # Preserve or migrate any legacy sidecar cover when editing text fields
+            if not existing_tags.get("has_cover"):
+                sidecar = _find_sidecar_cover(resolved)
+                if sidecar is not None:
+                    cover_bytes = sidecar.read_bytes()
+                    cover_mime = _detect_image_mime(cover_bytes, sidecar.suffix)
+                    cover_file = tmp_dir / f"migrated{sidecar.suffix.lower()}"
+                    cover_file.write_bytes(cover_bytes)
 
-        meta_pairs = [
-            ("title", title),
-            ("artist", artist),
-            ("album", album),
-            ("date", year),
-            ("genre", genre),
-            ("track", track),
-        ]
-        for key, value in meta_pairs:
-            if value is not None:
-                cleaned = value.strip()
-                cmd.extend(["-metadata", f"{key}={cleaned}"])
+        if ext in {".opus", ".ogg"}:
+            if cover_bytes is None:
+                extracted = _extract_ffmpeg_cover_bytes(resolved)
+                if extracted is not None:
+                    cover_bytes, cover_mime = extracted
+            vorbis_tags: dict[str, str] = {
+                "TITLE": merged_title,
+                "ARTIST": merged_artist,
+                "ALBUM_ARTIST": merged_artist,
+                "ALBUM": merged_album,
+                "DATE": merged_year,
+                "GENRE": merged_genre,
+                "TRACKNUMBER": merged_track,
+            }
+            if cover_bytes is not None:
+                vorbis_tags["METADATA_BLOCK_PICTURE"] = _build_flac_picture_b64(
+                    cover_bytes, cover_mime or "image/jpeg"
+                )
+            meta_txt = tmp_dir / "vorbis_meta.txt"
+            _write_ffmetadata_file(meta_txt, vorbis_tags)
+            cmd = [
+                ffmpeg,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(resolved),
+                "-i",
+                str(meta_txt),
+                "-map",
+                "0:a:0",
+                "-c:a",
+                "copy",
+                "-map_metadata:s:a:0",
+                "1",
+                str(tmp_out),
+            ]
+            proc = subprocess.run(cmd, **_subprocess_kwargs())
+            if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                err_msg = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
+                raise RuntimeError(err_msg or "FFmpeg no pudo actualizar los metadatos del archivo.")
+        else:
+            supports_ffmpeg_cover = ext in {".mp3", ".m4a", ".aac", ".flac"}
+            cmd = [ffmpeg, "-y", "-v", "error", "-i", str(resolved)]
+            if supports_ffmpeg_cover and cover_file is not None:
+                is_jpeg = cover_file.suffix.lower() in {".jpg", ".jpeg"}
+                vcodec_args = ["-c:v", "copy"] if is_jpeg else ["-c:v", "mjpeg", "-pix_fmt", "yuvj420p"]
+                cmd.extend([
+                    "-i",
+                    str(cover_file),
+                    "-map",
+                    "0:a:0",
+                    "-map",
+                    "1:v:0",
+                    "-c:a",
+                    "copy",
+                    *vcodec_args,
+                    "-disposition:v:0",
+                    "attached_pic",
+                ])
+                if ext == ".mp3":
+                    cmd.extend(["-metadata:s:v", "title=Album cover", "-metadata:s:v", "comment=Cover (front)"])
+            elif supports_ffmpeg_cover:
+                cmd.extend(["-map", "0:a:0", "-map", "0:v?", "-c:a", "copy", "-c:v", "copy"])
+            else:
+                cmd.extend(["-map", "0:a:0", "-c:a", "copy"])
 
-        if ext == ".mp3":
-            cmd.extend(["-id3v2_version", "3"])
-        elif ext in {".m4a", ".aac"}:
-            cmd.extend(["-movflags", "+faststart"])
+            meta_pairs = [
+                ("title", title),
+                ("artist", artist),
+                ("album", album),
+                ("date", year),
+                ("genre", genre),
+                ("track", track),
+            ]
+            for key, value in meta_pairs:
+                if value is not None:
+                    cmd.extend(["-metadata", f"{key}={value.strip()}"])
+            if artist is not None and artist.strip():
+                cmd.extend(["-metadata", f"album_artist={artist.strip()}"])
 
-        cmd.append(str(tmp_out))
+            if ext == ".mp3":
+                cmd.extend(["-write_id3v1", "1", "-id3v2_version", "3"])
+            elif ext in {".m4a", ".aac"}:
+                cmd.extend(["-movflags", "+faststart"])
 
-        proc = subprocess.run(cmd, **_subprocess_kwargs())
-        if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
-            err_msg = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
-            raise RuntimeError(err_msg or "FFmpeg no pudo actualizar los metadatos del archivo.")
+            cmd.append(str(tmp_out))
 
-        os.replace(tmp_out, resolved)
+            proc = subprocess.run(cmd, **_subprocess_kwargs())
+            if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                err_msg = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
+                raise RuntimeError(err_msg or "FFmpeg no pudo actualizar los metadatos del archivo.")
+
+            if ext == ".wav":
+                if cover_bytes is None:
+                    raw_orig = resolved.read_bytes()
+                    existing_apic = _extract_existing_wav_apic(raw_orig)
+                    if existing_apic is not None:
+                        cover_bytes, cover_mime = existing_apic
+                embed_id3v2_into_wav(
+                    tmp_out,
+                    title=merged_title,
+                    artist=merged_artist,
+                    album=merged_album,
+                    year=merged_year,
+                    genre=merged_genre,
+                    track=merged_track,
+                    cover_bytes=cover_bytes,
+                    cover_mime=cover_mime,
+                )
+
+        _replace_file_with_retry(tmp_out, resolved)
+        if cover_bytes is not None:
+            _delete_sidecar_cover(resolved)
         _invalidate_caches_for(resolved)
         _flush_disk_cache()
         source = "imported" if IMPORTED_MEDIA_DIR.resolve() in resolved.parents else "downloaded"

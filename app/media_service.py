@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import ipaddress
 import re
 import shutil
@@ -734,7 +735,17 @@ def build_download_ydl_opts(
             }
         )
         if req.embed_metadata:
+            opts["writethumbnail"] = True
             postprocessors.append({"key": "FFmpegMetadata", "add_metadata": True})
+            has_mutagen = importlib.util.find_spec("mutagen") is not None
+            if req.audio_format in {"mp3", "m4a"} or (
+                req.audio_format in {"flac", "opus", "ogg"} and has_mutagen
+            ):
+                postprocessors.append({"key": "EmbedThumbnail", "already_have_thumbnail": False})
+            if req.audio_format == "mp3":
+                opts["postprocessor_args"] = {
+                    "metadata": ["-id3v2_version", "3", "-write_id3v1", "1"],
+                }
 
     if postprocessors:
         opts["postprocessors"] = postprocessors

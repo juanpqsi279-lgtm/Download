@@ -245,16 +245,16 @@ final class MediaLibraryManager {
 
     func extractCover(path: String) -> (Data, String)? {
         guard let fileURL = resolveAllowedFile(path) else { return nil }
-        if let sidecar = sidecarCoverURL(for: fileURL.path), let data = try? Data(contentsOf: sidecar) {
-            let mime = sidecar.pathExtension == "png" ? "image/png" : "image/jpeg"
-            return (data, mime)
-        }
         let asset = AVURLAsset(url: fileURL)
         for item in asset.commonMetadata {
             if item.commonKey == .commonKeyArtwork, let data = item.dataValue, !data.isEmpty {
                 let isPng = data.starts(with: [0x89, 0x50, 0x4E, 0x47])
                 return (data, isPng ? "image/png" : "image/jpeg")
             }
+        }
+        if let sidecar = sidecarCoverURL(for: fileURL.path), let data = try? Data(contentsOf: sidecar) {
+            let mime = sidecar.pathExtension == "png" ? "image/png" : "image/jpeg"
+            return (data, mime)
         }
         let parent = fileURL.deletingLastPathComponent()
         for cname in ["cover.jpg", "folder.jpg", "front.jpg", "album.jpg", "cover.png", "folder.png"] {
@@ -375,6 +375,19 @@ final class MediaLibraryManager {
 
         if ext == "mp3" {
             try writeId3v2Mp3(
+                srcURL: fileURL,
+                dstURL: tmpOut,
+                title: title,
+                artist: artist,
+                album: album,
+                year: year,
+                genre: genre,
+                track: track,
+                cover: cover
+            )
+            _ = try fm.replaceItemAt(fileURL, withItemAt: tmpOut)
+        } else if ext == "wav" {
+            try writeId3v2Wav(
                 srcURL: fileURL,
                 dstURL: tmpOut,
                 title: title,
@@ -652,6 +665,63 @@ final class MediaLibraryManager {
         return nil
     }
 
+    private func buildId3v2TagData(
+        title: String?,
+        artist: String?,
+        album: String?,
+        year: String?,
+        genre: String?,
+        track: String?,
+        cover: (Data, String)?
+    ) -> Data {
+        var frames = Data()
+        func appendFrame(id: String, payload: Data) {
+            frames.append(contentsOf: id.utf8.prefix(4))
+            var beSize = UInt32(payload.count).bigEndian
+            withUnsafeBytes(of: &beSize) { frames.append(contentsOf: $0) }
+            frames.append(contentsOf: [0x00, 0x00])
+            frames.append(payload)
+        }
+        func addText(_ id: String, _ val: String?) {
+            guard let cleaned = val?.trimmingCharacters(in: .whitespaces), !cleaned.isEmpty else { return }
+            guard let utf16 = cleaned.data(using: .utf16) else { return }
+            var payload = Data([0x01])
+            payload.append(utf16)
+            appendFrame(id: id, payload: payload)
+        }
+
+        addText("TIT2", title)
+        addText("TPE1", artist)
+        addText("TPE2", artist)
+        addText("TALB", album)
+        if let cleanedYear = year?.trimmingCharacters(in: .whitespaces), !cleanedYear.isEmpty {
+            let y4 = cleanedYear.range(of: #"\d{4}"#, options: .regularExpression).map { String(cleanedYear[$0]) } ?? cleanedYear
+            addText("TYER", y4)
+        }
+        addText("TCON", genre)
+        addText("TRCK", track)
+
+        if let (img, mime) = cover, img.count > 32 {
+            var apic = Data([0x00])
+            apic.append(contentsOf: mime.utf8)
+            apic.append(contentsOf: [0x00, 0x03, 0x00])
+            apic.append(img)
+            appendFrame(id: "APIC", payload: apic)
+        }
+
+        let sz = frames.count
+        let syncSafe: [UInt8] = [
+            UInt8((sz >> 21) & 0x7F),
+            UInt8((sz >> 14) & 0x7F),
+            UInt8((sz >> 7) & 0x7F),
+            UInt8(sz & 0x7F),
+        ]
+        var tag = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00])
+        tag.append(contentsOf: syncSafe)
+        tag.append(frames)
+        return tag
+    }
+
     private func writeId3v2Mp3(
         srcURL: URL,
         dstURL: URL,
@@ -674,49 +744,124 @@ final class MediaLibraryManager {
             audioOffset = min(raw.count, 10 + tagSize + (hasFooter ? 10 : 0))
         }
 
-        var frames = Data()
-        func appendFrame(id: String, payload: Data) {
-            frames.append(contentsOf: id.utf8.prefix(4))
-            var beSize = UInt32(payload.count).bigEndian
-            withUnsafeBytes(of: &beSize) { frames.append(contentsOf: $0) }
-            frames.append(contentsOf: [0x00, 0x00])
-            frames.append(payload)
-        }
-        func addText(_ id: String, _ val: String?) {
-            guard let cleaned = val?.trimmingCharacters(in: .whitespaces), !cleaned.isEmpty else { return }
-            guard let utf16 = cleaned.data(using: .utf16) else { return }
-            var payload = Data([0x01])
-            payload.append(utf16)
-            appendFrame(id: id, payload: payload)
-        }
-
-        addText("TIT2", title)
-        addText("TPE1", artist)
-        addText("TALB", album)
-        addText("TYER", year)
-        addText("TCON", genre)
-        addText("TRCK", track)
-
-        if let (img, mime) = cover {
-            var apic = Data([0x00])
-            apic.append(contentsOf: mime.utf8)
-            apic.append(contentsOf: [0x00, 0x03, 0x00])
-            apic.append(img)
-            appendFrame(id: "APIC", payload: apic)
-        }
-
-        let sz = frames.count
-        let syncSafe: [UInt8] = [
-            UInt8((sz >> 21) & 0x7F),
-            UInt8((sz >> 14) & 0x7F),
-            UInt8((sz >> 7) & 0x7F),
-            UInt8(sz & 0x7F),
-        ]
-        var output = Data([0x49, 0x44, 0x33, 0x03, 0x00, 0x00])
-        output.append(contentsOf: syncSafe)
-        output.append(frames)
+        var output = buildId3v2TagData(
+            title: title,
+            artist: artist,
+            album: album,
+            year: year,
+            genre: genre,
+            track: track,
+            cover: cover
+        )
         output.append(raw.subdata(in: audioOffset..<raw.count))
         try output.write(to: dstURL)
+    }
+
+    private func extractExistingWavApic(raw: Data) -> (Data, String)? {
+        guard raw.count >= 12,
+              String(data: raw.subdata(in: 0..<4), encoding: .ascii) == "RIFF",
+              String(data: raw.subdata(in: 8..<12), encoding: .ascii) == "WAVE" else { return nil }
+        var pos = 12
+        while pos + 8 <= raw.count {
+            let cid = String(data: raw.subdata(in: pos..<(pos + 4)), encoding: .ascii) ?? ""
+            let csize = Int(raw.subdata(in: (pos + 4)..<(pos + 8)).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian })
+            let cstart = pos + 8
+            let cend = min(raw.count, cstart + csize)
+            if cid.lowercased() == "id3 ", cend - cstart > 10 {
+                let tag = raw.subdata(in: cstart..<cend)
+                if tag[0] == 0x49, tag[1] == 0x44, tag[2] == 0x33 {
+                    let ver = tag[3]
+                    var fpos = 10
+                    while fpos + 10 <= tag.count {
+                        let fid = String(data: tag.subdata(in: fpos..<(fpos + 4)), encoding: .ascii) ?? ""
+                        let rawSz: Int = ver == 4
+                            ? ((Int(tag[fpos + 4]) & 0x7F) << 21) | ((Int(tag[fpos + 5]) & 0x7F) << 14) | ((Int(tag[fpos + 6]) & 0x7F) << 7) | (Int(tag[fpos + 7]) & 0x7F)
+                            : Int(tag.subdata(in: (fpos + 4)..<(fpos + 8)).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+                        fpos += 10
+                        if rawSz <= 0 || fpos + rawSz > tag.count { break }
+                        if fid == "APIC", rawSz > 5 {
+                            let enc = tag[fpos]
+                            var mEnd = fpos + 1
+                            while mEnd < fpos + rawSz, tag[mEnd] != 0 { mEnd += 1 }
+                            let mime = String(data: tag.subdata(in: (fpos + 1)..<mEnd), encoding: .ascii) ?? "image/jpeg"
+                            var dpos = mEnd + 2
+                            if enc == 1 || enc == 2 {
+                                while dpos + 1 < fpos + rawSz, !(tag[dpos] == 0 && tag[dpos + 1] == 0) { dpos += 2 }
+                                dpos += 2
+                            } else {
+                                while dpos < fpos + rawSz, tag[dpos] != 0 { dpos += 1 }
+                                dpos += 1
+                            }
+                            if dpos < fpos + rawSz {
+                                return (tag.subdata(in: dpos..<(fpos + rawSz)), mime)
+                            }
+                        }
+                        fpos += rawSz
+                    }
+                }
+            }
+            pos = cend + (csize & 1)
+        }
+        return nil
+    }
+
+    private func writeId3v2Wav(
+        srcURL: URL,
+        dstURL: URL,
+        title: String?,
+        artist: String?,
+        album: String?,
+        year: String?,
+        genre: String?,
+        track: String?,
+        cover: (Data, String)?
+    ) throws {
+        let raw = try Data(contentsOf: srcURL)
+        guard raw.count >= 12,
+              String(data: raw.subdata(in: 0..<4), encoding: .ascii) == "RIFF",
+              String(data: raw.subdata(in: 8..<12), encoding: .ascii) == "WAVE" else {
+            try raw.write(to: dstURL)
+            return
+        }
+        let resolvedCover = cover ?? extractExistingWavApic(raw: raw)
+        var out = Data(raw.subdata(in: 0..<12))
+        var pos = 12
+        while pos + 8 <= raw.count {
+            let cid = String(data: raw.subdata(in: pos..<(pos + 4)), encoding: .ascii) ?? ""
+            let csize = Int(raw.subdata(in: (pos + 4)..<(pos + 8)).withUnsafeBytes { $0.load(as: UInt32.self).littleEndian })
+            let cstart = pos + 8
+            let cend = min(raw.count, cstart + csize)
+            let paddedEnd = min(raw.count, cend + (csize & 1))
+            if cid.lowercased() != "id3 " {
+                let body = raw.subdata(in: cstart..<cend)
+                out.append(raw.subdata(in: pos..<(pos + 4)))
+                var leLen = UInt32(body.count).littleEndian
+                withUnsafeBytes(of: &leLen) { out.append(contentsOf: $0) }
+                out.append(body)
+                if (body.count & 1) == 1 { out.append(0x00) }
+            }
+            pos = paddedEnd
+        }
+
+        let tag = buildId3v2TagData(
+            title: title,
+            artist: artist,
+            album: album,
+            year: year,
+            genre: genre,
+            track: track,
+            cover: resolvedCover
+        )
+        if (out.count & 1) == 1 { out.append(0x00) }
+        out.append(contentsOf: "id3 ".utf8)
+        var leTagSize = UInt32(tag.count).littleEndian
+        withUnsafeBytes(of: &leTagSize) { out.append(contentsOf: $0) }
+        out.append(tag)
+        if (tag.count & 1) == 1 { out.append(0x00) }
+
+        var leRiff = UInt32(out.count - 8).littleEndian
+        withUnsafeBytes(of: &leRiff) { out.replaceSubrange(4..<8, with: $0) }
+        try out.write(to: dstURL)
     }
 
     private func buildItemDict(

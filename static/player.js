@@ -3528,7 +3528,10 @@
     els.metaAutoQuery.value = [item.artist, item.title || item.filename].filter(Boolean).join(" ").trim();
     els.metaAutoResults.innerHTML = "";
     els.metaAutoResults.hidden = true;
-    setMetaStatus("");
+    const wavHint = (item.ext || "").toUpperCase() === "WAV"
+      ? "Los metadatos y carátula se incrustan dentro del archivo WAV (ID3v2 + RIFF). Nota: el Explorador de Windows no muestra etiquetas ni portadas en archivos WAV (sí en reproductores externos o en FLAC/MP3/M4A)."
+      : "";
+    setMetaStatus(wavHint, false);
     setCoverPreviewSrc(coverUrlFor(item, true));
     els.metadataModal.hidden = false;
   }
@@ -3552,7 +3555,13 @@
     els.metaAutoQuery.value = `${items[0].artist || ""} ${label || ""}`.trim();
     els.metaAutoResults.innerHTML = "";
     els.metaAutoResults.hidden = true;
-    setMetaStatus("");
+    const hasWav = items.some((i) => (i.ext || "").toUpperCase() === "WAV");
+    setMetaStatus(
+      hasWav
+        ? "Los metadatos y carátula se incrustan dentro de los archivos (en WAV mediante ID3v2 + RIFF). El Explorador de Windows oculta carátulas WAV, pero sí las leen reproductores externos o formatos FLAC/MP3/M4A."
+        : "",
+      false,
+    );
     setCoverPreviewSrc(coverUrlFor(items.find((i) => i.has_cover) || items[0], true));
     els.metadataModal.hidden = false;
   }
@@ -3692,7 +3701,13 @@
         setCoverPreviewSrc(coverUrlFor(updated, true));
       }
       await refreshLibrary();
-      setMetaStatus("✓ Metadatos y carátula guardados correctamente.", false);
+      const isWav = (updated?.ext || "").toUpperCase() === "WAV" || String(oldPath || "").toLowerCase().endsWith(".wav");
+      setMetaStatus(
+        isWav
+          ? "✓ Metadatos y carátula incrustados dentro del archivo WAV (ID3v2 + RIFF). El Explorador de Windows no muestra carátulas WAV, pero sí reproductores como VLC o formatos FLAC/MP3/M4A."
+          : "✓ Metadatos y carátula incrustados directamente en el archivo.",
+        false,
+      );
     } catch (err) {
       setMetaStatus(err instanceof Error ? err.message : "Error al guardar metadatos.", true);
     } finally {
