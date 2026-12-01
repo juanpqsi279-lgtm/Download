@@ -4,9 +4,22 @@
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
   const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
-  const FALLBACK_APP_VERSION = "1.7.2";
+  const FALLBACK_APP_VERSION = "1.7.3";
 
   const WHATS_NEW_HISTORY = [
+    {
+      version: "1.7.3",
+      title: "Instalador .exe restaurado, metadatos reales y correcciones críticas",
+      summary: "Actualizaciones silenciosas sin ventanas CMD, nuevo reproductor de video estilo cine e incrustación real de carátulas.",
+      highlights: [
+        "Regresa el instalador nativo Download-Setup-v1.7.3.exe y paquete portátil con !Download.exe para Windows.",
+        "Corrección crítica al actualizar desde versiones anteriores: elimina el bucle de ventanas CMD y relanza !Download automáticamente en silencio.",
+        "Incrustación real de etiquetas ID3v2 y carátulas directamente dentro de archivos WAV, Opus, OGG, MP3, M4A y FLAC (tanto al descargar como al editar metadatos).",
+        "Reproductor a pantalla completa de borde a borde, gesto deslizante desde el asa superior y paneles translúcidos integrados para cola y detalles.",
+        "Controles de cine en videos con gestos de brillo, volumen y avance, lista desplegable reordenable \"A continuación\" y subtítulos en vivo o desde archivo.",
+        "Correcciones en la caché del motor yt-dlp, descargas de playlists con subtítulos, cambio de pistas y barra de estado.",
+      ],
+    },
     {
       version: "1.7.2",
       title: "Nuevo reproductor de música y video",
@@ -23,10 +36,10 @@
     {
       version: "1.7.1",
       title: "Instalación limpia en Windows sin bloqueos",
-      summary: "Compatibilidad total con Control inteligente de aplicaciones en Windows 10 y 11.",
+      summary: "Compatibilidad mejorada en Windows 10 y 11 y actualizaciones automáticas.",
       highlights: [
-        "Nuevo paquete Windows portátil e instalador rápido en PowerShell basados en el entorno oficial firmado de Python.",
-        "Elimina bloqueos de Smart App Control (Error 4551) conservando las actualizaciones automáticas.",
+        "Instalador Download-Setup-v1.7.1.exe y paquete portátil con actualizaciones automáticas integradas.",
+        "Mejoras en la inicialización en Windows y accesos directos del Menú Inicio y Escritorio.",
       ],
     },
     {
@@ -1412,6 +1425,7 @@
         status: job.status,
         filesize: job.filesize,
         saved_path: job.saved_path,
+        is_playlist: Boolean(job.is_playlist),
         created_at: job.created_at,
       });
 
@@ -1485,6 +1499,7 @@
       status: job.status,
       filesize: job.filesize,
       saved_path: job.saved_path,
+      is_playlist: Boolean(job.is_playlist),
       created_at: job.created_at,
     });
 
@@ -1639,6 +1654,7 @@
       status: item.status || prev.status || "queued",
       filesize: item.filesize || prev.filesize || null,
       saved_path: item.saved_path || prev.saved_path || null,
+      is_playlist: item.is_playlist !== undefined ? Boolean(item.is_playlist) : Boolean(prev.is_playlist),
       created_at: item.created_at || prev.created_at || Date.now() / 1000,
     };
 
@@ -1747,7 +1763,8 @@
 
       if (item.status === "completed") {
         if (item.saved_path && isDesktopMode()) {
-          if (!item.saved_path.endsWith(item.title || "") || /\.[a-z0-9]{2,5}$/i.test(item.saved_path)) {
+          const isPlaylistItem = Boolean(item.is_playlist);
+          if (!isPlaylistItem && /\.[a-z0-9]{2,5}$/i.test(item.saved_path)) {
             const playHistBtn = document.createElement("button");
             playHistBtn.type = "button";
             playHistBtn.className = "apple-blue-pill";
@@ -1762,7 +1779,7 @@
           const folderBtn = document.createElement("button");
           folderBtn.type = "button";
           folderBtn.className = "apple-secondary-pill";
-          folderBtn.textContent = "Carpeta";
+          folderBtn.textContent = isPlaylistItem ? "Abrir carpeta" : "Carpeta";
           folderBtn.addEventListener("click", () => openSystemPath("/api/system/open-folder", item.saved_path));
           actions.appendChild(folderBtn);
         } else {
@@ -2089,7 +2106,22 @@
     }
   });
 
-  els.openSavedFileBtn.addEventListener("click", () => {});
+  if (els.openReleasePageLink) {
+    els.openReleasePageLink.addEventListener("click", (e) => {
+      const targetUrl = els.openReleasePageLink.getAttribute("href") || "";
+      if (!/^https?:\/\//i.test(targetUrl)) return;
+      if (hasDesktopBridge() && typeof window.pywebview.api.open_external_url === "function") {
+        e.preventDefault();
+        window.pywebview.api.open_external_url(targetUrl).catch(() => {});
+      } else if (hasAndroidBridge() && typeof window.AndroidBridge.openExternalUrl === "function") {
+        e.preventDefault();
+        window.AndroidBridge.openExternalUrl(targetUrl);
+      } else if (hasIOSBridge()) {
+        e.preventDefault();
+        window.webkit.messageHandlers.iosBridge.postMessage({ action: "openExternalUrl", url: targetUrl });
+      }
+    });
+  }
 
   if (els.openWhatsNewBtn) {
     els.openWhatsNewBtn.addEventListener("click", openWhatsNewModal);

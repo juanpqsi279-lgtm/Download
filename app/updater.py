@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.abc
+import importlib.metadata
 import os
 import re
 import shlex
@@ -27,6 +28,7 @@ from app.config import (
     IS_MANAGED_WINDOWS_RUNTIME,
     UPDATES_DIR,
     can_self_update,
+    is_portable_windows_exe,
 )
 from app.platform_utils import get_arch_tag, spawn_detached
 
@@ -70,9 +72,37 @@ def _is_valid_ytdlp_zip(zip_path: Path) -> bool:
         return False
 
 
+def _read_ytdlp_zip_version(zip_path: Path) -> str | None:
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            raw = zf.read("yt_dlp/version.py").decode("utf-8", errors="ignore")
+        match = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", raw)
+        return match.group(1).strip() if match else None
+    except Exception:
+        return None
+
+
+def _get_bundled_ytdlp_version() -> str | None:
+    try:
+        return importlib.metadata.version("yt-dlp")
+    except Exception:
+        return None
+
+
 def install_ytdlp_override(zip_path: Path = YTDLP_OVERRIDE_ZIP) -> bool:
-    """Prepend ZipOverrideFinder to sys.meta_path if a valid yt-dlp zipapp override exists."""
+    """Prepend ZipOverrideFinder to sys.meta_path only if zipapp is strictly newer than bundled yt-dlp."""
     if not _is_valid_ytdlp_zip(zip_path):
+        return False
+
+    override_ver = _read_ytdlp_zip_version(zip_path)
+    bundled_ver = _get_bundled_ytdlp_version()
+    if not override_ver or (
+        bundled_ver and _compare_versions(parse_semver(override_ver), parse_semver(bundled_ver)) <= 0
+    ):
+        try:
+            zip_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         return False
 
     for finder in sys.meta_path:
@@ -295,7 +325,7 @@ def _pick_release_asset(
 ) -> dict[str, Any] | None:
     plat = platform_name or sys.platform
     if plat == "win32":
-        prefer_zip = IS_MANAGED_WINDOWS_RUNTIME if prefer_windows_zip is None else prefer_windows_zip
+        prefer_zip = is_portable_windows_exe() if prefer_windows_zip is None else prefer_windows_zip
         return _pick_windows_asset(assets, prefer_zip=prefer_zip)
     if plat.startswith("linux"):
         resolved_arch = arch or get_arch_tag()
@@ -422,7 +452,7 @@ def _ps_single_quote(value: Path | str) -> str:
 
 def _apply_windows_update(dest: Path, safe_name: str) -> None:
     if safe_name.lower().endswith(".exe"):
-        spawn_detached([str(dest), "/SILENT", "/CLOSEAPPLICATIONS", "/RESTARTAPPLICATIONS"])
+        spawn_detached([str(dest), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
         return
 
     staged_dir = UPDATES_DIR / "staged"
@@ -454,11 +484,18 @@ def _apply_windows_update(dest: Path, safe_name: str) -> None:
             "}",
             "Start-Sleep -Milliseconds 600",
             "$ErrorActionPreference = 'Stop'",
-            "foreach ($subDir in @('app', 'runtime', 'site-packages', 'static', 'scripts', 'bin')) {",
+            "$hasMainExe = Test-Path (Join-Path $srcDir '!Download.exe')",
+            "foreach ($subDir in @('_internal', 'app', 'runtime', 'site-packages', 'static', 'scripts', 'bin')) {",
             "  $srcSub = Join-Path $srcDir $subDir",
             "  $dstSub = Join-Path $dstDir $subDir",
-            "  if ((Test-Path $srcSub) -and (Test-Path $dstSub)) {",
+            "  if ((Test-Path $dstSub) -and ((Test-Path $srcSub) -or ($hasMainExe -and ($subDir -in @('runtime', 'site-packages', 'app', 'scripts'))))) {",
             "    Remove-Item -Path $dstSub -Recurse -Force -ErrorAction SilentlyContinue",
+            "  }",
+            "}",
+            "if ($hasMainExe) {",
+            "  foreach ($legacyFile in @('desktop_main.py', 'Abrir !Download.bat', 'LEEME-WINDOWS.txt')) {",
+            "    $legacyPath = Join-Path $dstDir $legacyFile",
+            "    if (Test-Path $legacyPath) { Remove-Item -Path $legacyPath -Force -ErrorAction SilentlyContinue }",
             "  }",
             "}",
             "Copy-Item -Path (Join-Path $srcDir '*') -Destination $dstDir -Recurse -Force",
@@ -470,9 +507,12 @@ def _apply_windows_update(dest: Path, safe_name: str) -> None:
             "    New-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value $Matches[1] -PropertyType String -Force | Out-Null",
             "  }",
             "}",
+            "$primaryExe = Join-Path $dstDir '!Download.exe'",
             "$runtimePyw = Join-Path $dstDir 'runtime\\pythonw.exe'",
             "$desktopPy = Join-Path $dstDir 'desktop_main.py'",
-            "if ((Test-Path $runtimePyw) -and (Test-Path $desktopPy)) {",
+            "if (Test-Path $primaryExe) {",
+            "  Start-Process -FilePath $primaryExe -WorkingDirectory $dstDir",
+            "} elseif ((Test-Path $runtimePyw) -and (Test-Path $desktopPy)) {",
             "  Start-Process -FilePath $runtimePyw -ArgumentList ('\"' + $desktopPy + '\"') -WorkingDirectory $dstDir",
             "} elseif (Test-Path $fallbackExe) {",
             "  Start-Process -FilePath $fallbackExe -WorkingDirectory $dstDir",
@@ -488,6 +528,7 @@ def _apply_windows_update(dest: Path, safe_name: str) -> None:
         [
             "powershell.exe",
             "-NoProfile",
+            "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-WindowStyle",

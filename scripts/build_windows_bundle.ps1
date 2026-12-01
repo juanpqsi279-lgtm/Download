@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$Tag = "v1.7.2",
+    [string]$Tag = "v1.7.3",
     [string]$PythonVersion = "3.13.2",
     [string]$OutputDir = "dist",
     [switch]$SkipZip

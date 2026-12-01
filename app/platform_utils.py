@@ -39,11 +39,18 @@ def spawn_detached(
         kwargs["cwd"] = str(cwd)
 
     if sys.platform == "win32":
-        creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
-            subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-        )
         if hide_window:
-            creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= getattr(subprocess, "STARTF_USESHOWWINDOW", 0)
+            startupinfo.wShowWindow = getattr(subprocess, "SW_HIDE", 0)
+            kwargs["startupinfo"] = startupinfo
+        else:
+            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
         kwargs["creationflags"] = creationflags
     else:
         kwargs["start_new_session"] = True
@@ -78,7 +85,13 @@ def reveal_in_file_manager(target: Path) -> None:
     """Open a folder or highlight a specific file in the native file manager."""
     if sys.platform == "win32":
         if target.is_file():
-            subprocess.Popen(["explorer", f"/select,{target}"])
+            subprocess.Popen(
+                ["explorer", f"/select,{target}"],
+                close_fds=True,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
         else:
             os.startfile(str(target))  # type: ignore[attr-defined]
         return

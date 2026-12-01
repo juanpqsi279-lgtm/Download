@@ -14,7 +14,7 @@ from typing import Any
 
 APP_NAME = "!Download"
 APP_DEVELOPER = "Juan Corporation"
-APP_VERSION = "1.7.2"
+APP_VERSION = "1.7.3"
 GITHUB_REPO = os.getenv("DOWNLOAD_GITHUB_REPO", "juanpqsi279-lgtm/Download")
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
@@ -88,6 +88,16 @@ def can_self_update() -> bool:
             return os.access(APP_DIR, os.W_OK)
         return False
     return False
+
+
+def is_portable_windows_exe() -> bool:
+    """Return True when running from a writable portable PyInstaller .exe folder without unins000.exe."""
+    return (
+        sys.platform == "win32"
+        and IS_FROZEN
+        and not (APP_DIR / "unins000.exe").is_file()
+        and os.access(APP_DIR, os.W_OK)
+    )
 
 
 def _candidate_bin_dirs() -> list[Path]:

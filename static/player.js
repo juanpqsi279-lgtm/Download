@@ -830,6 +830,7 @@
     try {
       const resp = await fetch(`/api/library/lyrics?path=${encodeURIComponent(item.path)}`);
       const data = await resp.json().catch(() => ({}));
+      if (!pState.currentTrack || pState.currentTrack.path !== item.path) return;
       if (resp.ok && data.found && data.lyrics) {
         pState.lyricsRaw = data.lyrics;
         const parsed = parseLrcText(data.lyrics);
@@ -840,6 +841,7 @@
         els.lyricsStatus.textContent = "Sin letra guardada — pulsa Buscar letra";
       }
     } catch {
+      if (!pState.currentTrack || pState.currentTrack.path !== item.path) return;
       els.lyricsStatus.textContent = "No se pudo consultar letra local";
     }
     renderLyricsPane();
@@ -1196,11 +1198,13 @@
     mediaEl.playbackRate = Number(pState.prefs.speed || 1);
 
     if (pState.fadeGainNode && pState.audioCtx) {
+      const now = pState.audioCtx.currentTime;
+      pState.fadeGainNode.gain.cancelScheduledValues(now);
       if (pState.prefs.fadeEnabled) {
-        pState.fadeGainNode.gain.setValueAtTime(0.01, pState.audioCtx.currentTime);
+        pState.fadeGainNode.gain.setValueAtTime(0.01, now);
         applyFadeRamp(1.0, pState.prefs.fadeDurationMs);
       } else {
-        pState.fadeGainNode.gain.setValueAtTime(1.0, pState.audioCtx.currentTime);
+        pState.fadeGainNode.gain.setValueAtTime(1.0, now);
       }
     }
 
@@ -1309,6 +1313,30 @@
     renderSmartPlaylists();
   }
 
+  function syncPlayingRowIndicators(playing) {
+    const activePath = pState.currentTrack ? pState.currentTrack.path : "";
+    document.querySelectorAll(".library-row[data-track-path]").forEach((row) => {
+      const isCur = Boolean(activePath && row.dataset.trackPath === activePath);
+      row.classList.toggle("is-selected", isCur);
+      const artWrap = row.querySelector(".library-thumb-sq");
+      if (!artWrap) return;
+      const existingBars = artWrap.querySelector(".eq-playing-bars");
+      if (isCur && playing) {
+        if (!existingBars) {
+          const bars = document.createElement("div");
+          bars.className = "eq-playing-bars";
+          bars.innerHTML = "<span></span><span></span><span></span>";
+          artWrap.appendChild(bars);
+        }
+      } else if (existingBars) {
+        existingBars.remove();
+      }
+    });
+    document.querySelectorAll(".video-cinema-card[data-track-path]").forEach((card) => {
+      card.classList.toggle("is-playing", Boolean(activePath && card.dataset.trackPath === activePath));
+    });
+  }
+
   function updatePlayButtons(forcePlaying = null) {
     const el = activeMediaElement();
     const playing = forcePlaying !== null
@@ -1325,7 +1353,7 @@
     if (els.videoHudPlayBtn) {
       els.videoHudPlayBtn.textContent = playing ? "⏸" : "▶";
     }
-    renderActiveLibraryView();
+    syncPlayingRowIndicators(playing);
   }
 
   function syncMiniPlayerVisibility() {
@@ -1352,11 +1380,13 @@
 
     if (shouldPlay) {
       if (pState.fadeGainNode && pState.audioCtx) {
+        const now = pState.audioCtx.currentTime;
+        pState.fadeGainNode.gain.cancelScheduledValues(now);
         if (pState.prefs.fadeEnabled) {
-          pState.fadeGainNode.gain.setValueAtTime(0.01, pState.audioCtx.currentTime);
+          pState.fadeGainNode.gain.setValueAtTime(0.01, now);
           applyFadeRamp(1.0, pState.prefs.fadeDurationMs);
         } else {
-          pState.fadeGainNode.gain.setValueAtTime(1.0, pState.audioCtx.currentTime);
+          pState.fadeGainNode.gain.setValueAtTime(1.0, now);
         }
       }
       el.play().then(() => {
@@ -1373,11 +1403,18 @@
         pState.pauseTimer = setTimeout(() => {
           el.pause();
           if (pState.fadeGainNode && pState.audioCtx) {
-            pState.fadeGainNode.gain.setValueAtTime(1.0, pState.audioCtx.currentTime);
+            const now = pState.audioCtx.currentTime;
+            pState.fadeGainNode.gain.cancelScheduledValues(now);
+            pState.fadeGainNode.gain.setValueAtTime(1.0, now);
           }
           pState.pauseTimer = null;
         }, Math.min(850, ms));
       } else {
+        if (pState.fadeGainNode && pState.audioCtx) {
+          const now = pState.audioCtx.currentTime;
+          pState.fadeGainNode.gain.cancelScheduledValues(now);
+          pState.fadeGainNode.gain.setValueAtTime(1.0, now);
+        }
         el.pause();
         updatePlayButtons(false);
         syncNativeLockScreen(false);
@@ -1731,6 +1768,7 @@
   function renderTrackRow(item, queueList, indexNum = null, contextLabel = "Biblioteca") {
     const row = document.createElement("div");
     row.className = "inset-row library-row";
+    row.dataset.trackPath = item.path || "";
     const isCurrent = Boolean(pState.currentTrack && pState.currentTrack.path === item.path);
     if (isCurrent) row.classList.add("is-selected");
 
@@ -2146,6 +2184,7 @@
     videos.forEach((item) => {
       const card = document.createElement("div");
       card.className = "video-cinema-card";
+      card.dataset.trackPath = item.path || "";
       if (pState.currentTrack && pState.currentTrack.path === item.path) card.classList.add("is-playing");
 
       const thumbBtn = document.createElement("button");
@@ -3119,6 +3158,7 @@
     try {
       const resp = await fetch(`/api/library/subtitles?path=${encodeURIComponent(item.path)}`);
       const data = await resp.json().catch(() => ({}));
+      if (!pState.currentTrack || pState.currentTrack.path !== item.path) return;
       if (resp.ok && data.found && data.vtt) {
         pState.videoCues = parseVttOrSrtCues(data.vtt);
         if (pState.videoCues.length) {
@@ -3130,6 +3170,7 @@
       }
       if (els.videoSubStatus) els.videoSubStatus.textContent = "Sin subtítulos integrados";
     } catch {
+      if (!pState.currentTrack || pState.currentTrack.path !== item.path) return;
       if (els.videoSubStatus) els.videoSubStatus.textContent = "Sin subtítulos activos";
     }
   }
@@ -4359,8 +4400,8 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ path: chosen }),
         });
-        pState.libraryViewMode = "folders";
         await refreshLibrary();
+        switchSubtab("folders");
       } catch {}
     });
   }

@@ -26,7 +26,7 @@ BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain"}
 
 TEMP_SUFFIXES = {".part", ".ytdl", ".temp", ".tmp"}
 IMAGE_SUFFIXES = {".webp", ".jpg", ".jpeg", ".png", ".gif"}
-METADATA_SUFFIXES = {".json", ".description", ".annotations.xml"}
+METADATA_SUFFIXES = {".json", ".description", ".annotations.xml", ".vtt", ".srt", ".ass", ".lrc"}
 
 MONTHS_ES = {
     1: "ene",

@@ -30,7 +30,7 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
         }
     }
     if ([string]::IsNullOrWhiteSpace($Version)) {
-        $Version = "1.7.2"
+        $Version = "1.7.3"
     }
 }
 $Version = $Version.TrimStart("v")

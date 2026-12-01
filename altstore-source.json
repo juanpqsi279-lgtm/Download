@@ -20,6 +20,14 @@
       "category": "utilities",
       "versions": [
         {
+          "version": "1.7.2",
+          "date": "2026-11-29T23:13:53Z",
+          "localizedDescription": "Reproductor rediseñado con pantalla de Inicio, sección de Videos en cuadrícula 16:9, reproductor deslizable a pantalla completa con ajuste de video, letras sincronizadas, portadas 2×2 y ventana automática de novedades.",
+          "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.7.2/Download-v1.7.2-ios.ipa",
+          "size": 25631210,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "1.7.1",
           "date": "2026-11-29T04:45:40Z",
           "localizedDescription": "Nuevo paquete portátil e instalador para Windows compatible con Control inteligente de aplicaciones (sin Error 4551) y con auto-actualizaciones.",

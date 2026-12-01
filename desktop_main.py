@@ -369,14 +369,32 @@ class DesktopBridge:
 
     def restart_app(self) -> None:
         def _spawn_and_exit() -> None:
-            time.sleep(0.25)
-            spawn_detached(_build_restart_command())
+            time.sleep(0.15)
+            cmd = _build_restart_command()
+            if sys.platform == "win32":
+                ps_q = lambda s: "'" + str(s).replace("'", "''") + "'"
+                ps_exe = ps_q(cmd[0])
+                if len(cmd) > 1:
+                    args_ps = ", ".join(ps_q(a) for a in cmd[1:])
+                    launch_cmd = f"Start-Sleep -Milliseconds 650; Start-Process -FilePath {ps_exe} -ArgumentList @({args_ps})"
+                else:
+                    launch_cmd = f"Start-Sleep -Milliseconds 650; Start-Process -FilePath {ps_exe}"
+                spawn_detached(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-WindowStyle",
+                        "Hidden",
+                        "-Command",
+                        launch_cmd,
+                    ],
+                    hide_window=True,
+                )
+            else:
+                time.sleep(0.2)
+                spawn_detached(cmd)
             self._server.should_exit = True
-            if self._window is not None:
-                try:
-                    self._window.destroy()
-                except Exception:
-                    pass
             os._exit(0)
 
         threading.Thread(target=_spawn_and_exit, daemon=True).start()

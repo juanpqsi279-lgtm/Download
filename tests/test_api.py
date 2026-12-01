@@ -713,25 +713,62 @@ def test_lyrics_adjacent_lrc_and_sidecar_persistence(tmp_path: Path, monkeypatch
         assert "Local LRC override" in fetched_local["lyrics"]
 
 
-def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monkeypatch) -> None:
+def test_windows_updater_exe_priority_portable_zip_and_no_cmd_window(tmp_path: Path, monkeypatch) -> None:
+    import types
     import zipfile
-    from app import config, updater
+    from app import config, platform_utils as pu, updater
+
+    # 1) spawn_detached with hide_window=True must NEVER mix DETACHED_PROCESS + CREATE_NO_WINDOW
+    popen_calls: list[dict[str, object]] = []
+
+    class DummyStartupInfo:
+        def __init__(self) -> None:
+            self.dwFlags = 0
+            self.wShowWindow = 0
+
+    fake_subproc = types.SimpleNamespace(
+        DEVNULL=pu.subprocess.DEVNULL,
+        CREATE_NO_WINDOW=0x08000000,
+        CREATE_NEW_PROCESS_GROUP=0x00000200,
+        DETACHED_PROCESS=0x00000008,
+        STARTF_USESHOWWINDOW=0x00000001,
+        SW_HIDE=0,
+        STARTUPINFO=DummyStartupInfo,
+        Popen=lambda cmd, **kw: popen_calls.append({"cmd": list(cmd), "kwargs": kw}) or object(),
+    )
+    monkeypatch.setattr(pu.sys, "platform", "win32")
+    monkeypatch.setattr(pu, "subprocess", fake_subproc)
+
+    pu.spawn_detached(["powershell.exe", "-File", "test.ps1"], hide_window=True)
+    kw = popen_calls[-1]["kwargs"]
+    flags = int(kw["creationflags"])  # type: ignore[index]
+    assert flags & 0x08000000  # CREATE_NO_WINDOW
+    assert not (flags & 0x00000008)  # NOT DETACHED_PROCESS
+    si = kw["startupinfo"]  # type: ignore[index]
+    assert si.wShowWindow == 0 and (si.dwFlags & 0x00000001)
+
+    # 2) Windows asset selection: Setup .exe for installed/legacy runtime; Portable .zip for portable .exe
+    assets = [
+        {"name": "Download-Setup-v1.7.3.exe", "browser_download_url": "https://github.com/a/setup.exe"},
+        {"name": "Download-Portable-v1.7.3.zip", "browser_download_url": "https://github.com/a/portable.zip"},
+        {"name": "Download-Portable-v1.7.3-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/a/linux.tar.gz"},
+    ]
 
     monkeypatch.setattr(config, "IS_FROZEN", False)
     monkeypatch.setattr(config, "IS_MANAGED_WINDOWS_RUNTIME", True)
     monkeypatch.setattr(config.sys, "platform", "win32")
     assert config.can_self_update() is True
+    assert config.is_portable_windows_exe() is False
 
-    assets = [
-        {"name": "Download-Setup-v1.7.2.exe", "browser_download_url": "https://github.com/a/setup.exe"},
-        {"name": "Download-Portable-v1.7.2.zip", "browser_download_url": "https://github.com/a/portable.zip"},
-        {"name": "Download-Portable-v1.7.2-linux-x86_64.tar.gz", "browser_download_url": "https://github.com/a/linux.tar.gz"},
-    ]
-    monkeypatch.setattr(updater, "IS_MANAGED_WINDOWS_RUNTIME", True)
-    picked_zip = updater._pick_release_asset(assets, platform_name="win32")
-    assert picked_zip is not None and picked_zip["name"] == "Download-Portable-v1.7.2.zip"
+    monkeypatch.setattr(updater, "is_portable_windows_exe", lambda: False)
+    picked_legacy = updater._pick_release_asset(assets, platform_name="win32")
+    assert picked_legacy is not None and picked_legacy["name"] == "Download-Setup-v1.7.3.exe"
 
-    # Safe zip extraction rejects zip-slip paths
+    monkeypatch.setattr(updater, "is_portable_windows_exe", lambda: True)
+    picked_portable = updater._pick_release_asset(assets, platform_name="win32")
+    assert picked_portable is not None and picked_portable["name"] == "Download-Portable-v1.7.3.zip"
+
+    # 3) Safe zip extraction rejects zip-slip paths
     bad_zip = tmp_path / "bad.zip"
     with zipfile.ZipFile(bad_zip, "w") as zf:
         zf.writestr("../evil.txt", "nope")
@@ -741,11 +778,11 @@ def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monk
     except ValueError:
         pass
 
-    # Valid zip generates PowerShell apply_update.ps1 targeting runtime\pythonw.exe
-    good_zip = tmp_path / "Download-Portable-v1.7.2.zip"
+    # 4) Portable zip updater writes PowerShell script targeting !Download.exe (and cleaning legacy subdirs)
+    good_zip = tmp_path / "Download-Portable-v1.7.3.zip"
     with zipfile.ZipFile(good_zip, "w") as zf:
-        zf.writestr("!Download/desktop_main.py", "# desktop")
-        zf.writestr("!Download/app/config.py", 'APP_VERSION = "1.7.2"\n')
+        zf.writestr("!Download/!Download.exe", "mz")
+        zf.writestr("!Download/app/config.py", 'APP_VERSION = "1.7.3"\n')
 
     updates_dir = tmp_path / "updates"
     updates_dir.mkdir()
@@ -761,17 +798,37 @@ def test_managed_windows_runtime_self_update_and_zip_picker(tmp_path: Path, monk
     ps_script = updates_dir / "apply_update.ps1"
     assert ps_script.is_file()
     ps_text = ps_script.read_text(encoding="utf-8")
-    assert "runtime\\pythonw.exe" in ps_text
-    assert "desktop_main.py" in ps_text
-    assert spawned and spawned[0][0] == "powershell.exe" and str(ps_script) in spawned[0]
+    assert "!Download.exe" in ps_text
+    assert "_internal" in ps_text
+    assert spawned and spawned[0][0] == "powershell.exe" and "-NonInteractive" in spawned[0] and str(ps_script) in spawned[0]
+
+    # 5) Stale yt-dlp zipapp override (<= bundled version) must be discarded, never downgrade bundled yt-dlp
+    stale_yt = tmp_path / "stale-yt-dlp.zip"
+    with zipfile.ZipFile(stale_yt, "w") as zf:
+        zf.writestr("yt_dlp/__init__.py", "")
+        zf.writestr("yt_dlp/version.py", '__version__ = "2024.01.01"\n')
+    monkeypatch.setattr(updater, "_get_bundled_ytdlp_version", lambda: "2026.11.23")
+    assert updater.install_ytdlp_override(stale_yt) is False
+    assert not stale_yt.exists()
+
+    newer_yt = tmp_path / "newer-yt-dlp.zip"
+    with zipfile.ZipFile(newer_yt, "w") as zf:
+        zf.writestr("yt_dlp/__init__.py", "")
+        zf.writestr("yt_dlp/version.py", '__version__ = "2099.01.01"\n')
+    orig_meta_path = updater.sys.meta_path[:]
+    try:
+        assert updater.install_ytdlp_override(newer_yt) is True
+        assert any(isinstance(f, updater.ZipOverrideFinder) and f.zip_path == newer_yt for f in updater.sys.meta_path)
+    finally:
+        updater.sys.meta_path[:] = orig_meta_path
 
 
-def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> None:
+def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> None:
     import json
     import subprocess
     import sys
 
-    assert APP_VERSION == "1.7.2"
+    assert APP_VERSION == "1.7.3"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -793,7 +850,7 @@ def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -807,7 +864,7 @@ def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     altstore_json = json.loads(altstore_text)
     assert "oto music" not in altstore_text.lower()
     assert "liquid glass" not in altstore_text.lower()
-    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
 
     out_json = tmp_path / "altstore.json"
     out_body = tmp_path / "body.md"
@@ -817,7 +874,7 @@ def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v1.7.2",
+            "v1.7.3",
             "--size",
             "123456",
             "--existing",
@@ -835,11 +892,11 @@ def test_v172_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "1.7.2"
+    assert generated["apps"][0]["versions"][0]["version"] == "1.7.3"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "1.7.2" in out_title.read_text(encoding="utf-8")
-    assert "1.7.2" in out_body.read_text(encoding="utf-8")
+    assert "1.7.3" in out_title.read_text(encoding="utf-8")
+    assert "1.7.3" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
