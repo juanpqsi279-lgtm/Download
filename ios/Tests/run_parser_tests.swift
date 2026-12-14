@@ -94,6 +94,35 @@ struct ParserTestRunner {
         let plEntries = plParsed["playlist_entries"] as! [[String: Any]]
         expect((plEntries[0]["index"] as? Int) == 1 && (plEntries[1]["index"] as? Int) == 3, "preserve 1-based indices")
 
+        let ssUrls = try! MediaParser.buildSideStoreInstallUrls(
+            assetUrl: "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.7.4/Download-v1.7.4-ios.ipa",
+            assetName: "Download-v1.7.4-ios.ipa"
+        )
+        expect(ssUrls.sideStoreUrl.hasPrefix("sidestore://install?url=https%3A%2F%2Fgithub.com%2F"), "sidestore install url")
+        expect(ssUrls.altStoreUrl.hasPrefix("altstore://install?url=https%3A%2F%2Fgithub.com%2F"), "altstore install url")
+
+        var threwBadHost = false
+        do {
+            _ = try MediaParser.buildSideStoreInstallUrls(
+                assetUrl: "https://evil.example.com/Download-v1.7.4-ios.ipa",
+                assetName: "Download-v1.7.4-ios.ipa"
+            )
+        } catch {
+            threwBadHost = true
+        }
+        expect(threwBadHost, "reject non-GitHub release host")
+
+        var threwNonIpa = false
+        do {
+            _ = try MediaParser.buildSideStoreInstallUrls(
+                assetUrl: "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.7.4/Download-Setup-v1.7.4.exe",
+                assetName: "Download-Setup-v1.7.4.exe"
+            )
+        } catch {
+            threwNonIpa = true
+        }
+        expect(threwNonIpa, "reject non-ipa asset")
+
         print("IOS MEDIA PARSER TESTS OK")
     }
 }

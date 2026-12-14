@@ -16,9 +16,34 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             try? YTDLP.shared.start()
         }
 
-        let server = LocalHTTPServer(engine: downloadEngine) { [weak self] targetURL in
-            self?.rootController?.presentShareSheet(for: targetURL)
-        }
+        let server = LocalHTTPServer(
+            engine: downloadEngine,
+            onOpenShareSheet: { [weak self] targetURL in
+                self?.rootController?.presentShareSheet(for: targetURL)
+            },
+            onOpenStoreInstall: { sideStoreUrl, altStoreUrl in
+                var installedBy: String?
+                let work = {
+                    if let ssProbe = URL(string: "sidestore://"),
+                       UIApplication.shared.canOpenURL(ssProbe),
+                       let url = URL(string: sideStoreUrl) {
+                        UIApplication.shared.open(url)
+                        installedBy = "sidestore"
+                    } else if let asProbe = URL(string: "altstore://"),
+                              UIApplication.shared.canOpenURL(asProbe),
+                              let url = URL(string: altStoreUrl) {
+                        UIApplication.shared.open(url)
+                        installedBy = "altstore"
+                    }
+                }
+                if Thread.isMainThread {
+                    work()
+                } else {
+                    DispatchQueue.main.sync(execute: work)
+                }
+                return installedBy
+            }
+        )
         let port = (try? server.start()) ?? 0
         self.localServer = server
 

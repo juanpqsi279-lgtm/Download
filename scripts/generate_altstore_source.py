@@ -100,12 +100,14 @@ def build_altstore_source(
         key=lambda item: _parse_semver(str(item.get("version", "0"))),
         reverse=True,
     )
+    latest = sorted_versions[0]
 
     icon_url = f"https://raw.githubusercontent.com/{repo}/main/static/icon.png"
     website_url = f"https://github.com/{repo}"
 
     return {
         "name": f"{APP_NAME} · {DEVELOPER_NAME}",
+        "identifier": f"{BUNDLE_ID}.source",
         "subtitle": "Descargador multimedia y reproductor de música y video",
         "description": (
             "Fuente oficial de !Download para SideStore y AltStore. "
@@ -114,6 +116,7 @@ def build_altstore_source(
         ),
         "iconURL": icon_url,
         "website": website_url,
+        "sourceURL": f"https://github.com/{repo}/releases/latest/download/altstore-source.json",
         "tintColor": TINT_COLOR,
         "featuredApps": [BUNDLE_ID],
         "apps": [
@@ -130,6 +133,11 @@ def build_altstore_source(
                 "iconURL": icon_url,
                 "tintColor": TINT_COLOR,
                 "category": "utilities",
+                "version": latest["version"],
+                "versionDate": latest["date"],
+                "versionDescription": latest["localizedDescription"],
+                "downloadURL": latest["downloadURL"],
+                "size": latest["size"],
                 "versions": sorted_versions,
                 "appPermissions": {
                     "entitlements": [],
@@ -155,6 +163,7 @@ def main() -> int:
     parser.add_argument("--existing", help="Existing altstore-source.json to preserve previous versions")
     parser.add_argument("--output", required=True, help="Output JSON path")
     parser.add_argument("--repo", default=DEFAULT_REPO, help="GitHub owner/repo")
+    parser.add_argument("--date", default=None, help="Optional ISO 8601 release date override")
     parser.add_argument("--catalog", help="Path to release_notes.json catalog")
     parser.add_argument("--write-body", help="Optional path to write Markdown release body for --tag")
     parser.add_argument("--write-title", help="Optional path to write release title for --tag")
@@ -184,6 +193,7 @@ def main() -> int:
         release_notes=args.notes,
         existing_data=existing_data,
         repo=args.repo,
+        release_date=args.date,
         catalog=catalog,
     )
     out_path = Path(args.output)

@@ -3551,10 +3551,12 @@
     }
   }
 
-  function openMetadataModal(item) {
+  function openMetadataModal(item, externalCfg = null) {
+    pState.metaExternalConfig = externalCfg || null;
     pState.metaBatchItems = null;
     pState.metaTargetItem = item;
     pState.metaCoverBase64 = null;
+    els.metaPickOtherFileBtn.hidden = Boolean(externalCfg);
     els.metaModalTitle.textContent = "Editor de metadatos y carátula";
     els.metaTargetFileName.textContent = item.filename || item.path;
     els.metaTitle.disabled = false;
@@ -3573,15 +3575,20 @@
       ? "Los metadatos y carátula se incrustan dentro del archivo WAV (ID3v2 + RIFF). Nota: el Explorador de Windows no muestra etiquetas ni portadas en archivos WAV (sí en reproductores externos o en FLAC/MP3/M4A)."
       : "";
     setMetaStatus(wavHint, false);
-    setCoverPreviewSrc(coverUrlFor(item, true));
+    const previewUrl = externalCfg && typeof externalCfg.getCoverUrl === "function"
+      ? externalCfg.getCoverUrl(item)
+      : coverUrlFor(item, true);
+    setCoverPreviewSrc(previewUrl);
     els.metadataModal.hidden = false;
   }
 
-  function openBatchMetadataModal(items, label) {
+  function openBatchMetadataModal(items, label, externalCfg = null) {
     if (!items || !items.length) return;
+    pState.metaExternalConfig = externalCfg || null;
     pState.metaBatchItems = items.slice();
     pState.metaTargetItem = items[0];
     pState.metaCoverBase64 = null;
+    els.metaPickOtherFileBtn.hidden = Boolean(externalCfg);
     els.metaModalTitle.textContent = `Etiquetar álbum / lote (${items.length} pistas)`;
     els.metaTargetFileName.textContent = `${label} — se aplicará Artista, Álbum, Año, Género y Carátula a todas las pistas`;
     els.metaTitle.value = "";
@@ -3603,7 +3610,11 @@
         : "",
       false,
     );
-    setCoverPreviewSrc(coverUrlFor(items.find((i) => i.has_cover) || items[0], true));
+    const sampleItem = items.find((i) => i.has_cover) || items[0];
+    const previewUrl = externalCfg && typeof externalCfg.getCoverUrl === "function"
+      ? externalCfg.getCoverUrl(sampleItem)
+      : coverUrlFor(sampleItem, true);
+    setCoverPreviewSrc(previewUrl);
     els.metadataModal.hidden = false;
   }
 
@@ -3666,19 +3677,27 @@
   }
 
   async function applyMetadataChanges() {
+    const extCfg = pState.metaExternalConfig;
+    const endpoint = extCfg && extCfg.endpoint ? extCfg.endpoint : "/api/library/metadata/apply";
+    const extraPayload = extCfg && extCfg.extraPayload ? extCfg.extraPayload : {};
+
     const batch = pState.metaBatchItems;
     if (batch && batch.length > 0) {
       els.metaApplyBtn.disabled = true;
       setMetaStatus("");
+      if (extCfg && typeof extCfg.prepareSave === "function") {
+        await extCfg.prepareSave(batch[0]);
+      }
       let done = 0;
       const total = batch.length;
       for (const item of batch) {
         els.metaApplyBtn.textContent = `Aplicando ${done + 1}/${total}...`;
         try {
-          const resp = await fetch("/api/library/metadata/apply", {
+          const resp = await fetch(endpoint, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              ...extraPayload,
               path: item.path,
               artist: els.metaArtist.value || null,
               album: els.metaAlbum.value || null,
@@ -3690,12 +3709,16 @@
           });
           if (resp.ok) {
             const d = await resp.json().catch(() => ({}));
-            if (d.item) pState.coverBustMap.set(d.item.path, Date.now());
+            if (d.item && !extCfg) pState.coverBustMap.set(d.item.path, Date.now());
             done++;
           }
         } catch {}
       }
-      await refreshLibrary();
+      if (extCfg && typeof extCfg.onApplied === "function") {
+        await extCfg.onApplied(null);
+      } else {
+        await refreshLibrary();
+      }
       els.metaApplyBtn.disabled = false;
       els.metaApplyBtn.textContent = "Aplicar metadatos al archivo";
       setMetaStatus(`✓ Etiquetas aplicadas a ${done} de ${total} pistas.`, done === 0);
@@ -3707,11 +3730,15 @@
     els.metaApplyBtn.textContent = "Guardando etiquetas...";
     setMetaStatus("");
     try {
+      if (extCfg && typeof extCfg.prepareSave === "function") {
+        await extCfg.prepareSave(pState.metaTargetItem);
+      }
       const hasCoverInput = Boolean(els.metaCoverUrl.value.trim() || pState.metaCoverBase64);
-      const resp = await fetch("/api/library/metadata/apply", {
+      const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...extraPayload,
           path: pState.metaTargetItem.path,
           title: els.metaTitle.value,
           artist: els.metaArtist.value,
@@ -3730,18 +3757,25 @@
       if (updated) {
         if (hasCoverInput || updated.has_cover) {
           updated.has_cover = true;
-          pState.coverBustMap.set(updated.path, Date.now());
+          if (!extCfg) pState.coverBustMap.set(updated.path, Date.now());
         }
         pState.metaTargetItem = updated;
-        if (pState.currentTrack && (pState.currentTrack.path === oldPath || pState.currentTrack.path === updated.path)) {
+        if (!extCfg && pState.currentTrack && (pState.currentTrack.path === oldPath || pState.currentTrack.path === updated.path)) {
           pState.currentTrack = updated;
           updateNowPlayingUI(updated, true);
           updateMediaSession(updated);
           syncNativeLockScreen(!activeMediaElement().paused);
         }
-        setCoverPreviewSrc(coverUrlFor(updated, true));
+        const previewUrl = extCfg && typeof extCfg.getCoverUrl === "function"
+          ? extCfg.getCoverUrl(updated, true)
+          : coverUrlFor(updated, true);
+        setCoverPreviewSrc(previewUrl);
       }
-      await refreshLibrary();
+      if (extCfg && typeof extCfg.onApplied === "function") {
+        await extCfg.onApplied(updated || null);
+      } else {
+        await refreshLibrary();
+      }
       const isWav = (updated?.ext || "").toUpperCase() === "WAV" || String(oldPath || "").toLowerCase().endsWith(".wav");
       setMetaStatus(
         isWav
@@ -4642,6 +4676,12 @@
     refreshLibrary,
     openNowPlaying: openNowPlayingSheet,
     closeNowPlaying: closeNowPlayingSheet,
+    openExternalMetadataModal(item, cfg) {
+      openMetadataModal(item, cfg);
+    },
+    openExternalBatchMetadataModal(items, label, cfg) {
+      openBatchMetadataModal(items, label, cfg);
+    },
     onViewActivated() {
       refreshLibrary();
       syncMiniPlayerVisibility();

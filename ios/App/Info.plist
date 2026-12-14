@@ -39,6 +39,12 @@
     <array>
         <string>audio</string>
     </array>
+    <key>LSApplicationQueriesSchemes</key>
+    <array>
+        <string>sidestore</string>
+        <string>altstore</string>
+        <string>apple-magnifier</string>
+    </array>
     <key>UISupportedInterfaceOrientations</key>
     <array>
         <string>UIInterfaceOrientationPortrait</string>

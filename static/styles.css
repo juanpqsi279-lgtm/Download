@@ -4998,3 +4998,642 @@ body.np-open {
   color: var(--text-primary);
   line-height: 1.45;
 }
+
+/* =========================================================================
+   MODO USB / GRABAR USB VIEW
+   ========================================================================= */
+.usb-hero-card,
+.usb-burner-card,
+.usb-browser-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.usb-hero-top,
+.usb-card-head,
+.usb-browser-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.usb-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.usb-heading {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.usb-sub,
+.usb-dest-line {
+  margin: 4px 0 0;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+}
+
+.usb-dest-line code {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+.usb-fs-badge {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(48, 176, 199, 0.16);
+  color: #30b0c7;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.usb-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.usb-eject-btn:not(:disabled) {
+  color: var(--apple-orange, #ff9500);
+}
+
+.usb-drive-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usb-drive-pill {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 9px 14px;
+  border-radius: 13px;
+  border: 1px solid var(--separator);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.usb-drive-pill strong {
+  font-size: 0.88rem;
+}
+
+.usb-drive-pill span {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+}
+
+.usb-drive-pill.is-active {
+  border-color: var(--apple-blue);
+  background: color-mix(in srgb, var(--apple-blue) 14%, var(--surface-subtle));
+}
+
+.usb-storage-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usb-storage-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.usb-storage-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-subtle);
+  overflow: hidden;
+}
+
+.usb-storage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #30b0c7, #007aff);
+  transition: width 0.25s ease;
+}
+
+.usb-storage-fill.is-burning {
+  background: linear-gradient(90deg, #34c759, #30b0c7);
+}
+
+.usb-empty-drive {
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px dashed var(--separator);
+  background: var(--surface-subtle);
+}
+
+.usb-empty-drive p {
+  margin: 6px 0 0;
+  font-size: 0.83rem;
+  color: var(--text-secondary);
+}
+
+.usb-status-banner {
+  padding: 10px 14px;
+  border-radius: 12px;
+  margin-bottom: 14px;
+  font-size: 0.84rem;
+  font-weight: 500;
+}
+
+.usb-status-banner.is-ok {
+  background: rgba(52, 199, 89, 0.14);
+  color: #34c759;
+  border: 1px solid rgba(52, 199, 89, 0.35);
+}
+
+.usb-status-banner.is-error {
+  background: rgba(255, 59, 48, 0.14);
+  color: #ff453a;
+  border: 1px solid rgba(255, 59, 48, 0.35);
+}
+
+.usb-card-head h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.usb-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.usb-input-row .composer-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.usb-options-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.usb-option-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usb-option-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.usb-pills-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.usb-fmt-pill,
+.usb-br-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.usb-fmt-pill.is-selected,
+.usb-br-pill.is-selected {
+  background: var(--apple-blue);
+  border-color: var(--apple-blue);
+  color: #ffffff;
+}
+
+.usb-switches-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.usb-switch-pill,
+.usb-inline-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid var(--separator);
+  background: var(--surface-subtle);
+  font-size: 0.79rem;
+  cursor: pointer;
+}
+
+.usb-analyzed-box,
+.usb-progress-box {
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--separator);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.usb-analyzed-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.usb-analyzed-head img {
+  width: 68px;
+  height: 48px;
+  border-radius: 9px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.usb-analyzed-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usb-analyzed-info strong {
+  font-size: 0.9rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usb-analyzed-info > span {
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.usb-analyzed-badges {
+  display: flex;
+  gap: 6px;
+}
+
+.usb-badge-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(0, 122, 255, 0.14);
+  color: var(--apple-blue);
+  font-size: 0.69rem;
+  font-weight: 700;
+}
+
+.usb-playlist-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usb-playlist-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.usb-playlist-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.usb-playlist-list {
+  max-height: 200px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px;
+}
+
+.usb-pl-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.81rem;
+  padding: 5px 8px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.usb-pl-item:hover {
+  background: var(--surface-hover);
+}
+
+.usb-burn-cta-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.usb-progress-top,
+.usb-progress-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.82rem;
+}
+
+.usb-breadcrumbs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.usb-crumb-btn {
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.usb-crumb-btn:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.usb-crumb-btn.is-current {
+  color: var(--text-primary);
+}
+
+.usb-crumb-sep {
+  color: var(--text-tertiary);
+  font-size: 0.8rem;
+}
+
+.usb-browser-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.usb-search-input {
+  width: 190px;
+  padding: 6px 11px;
+  font-size: 0.82rem;
+}
+
+.usb-org-select {
+  cursor: pointer;
+}
+
+.usb-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--apple-blue) 12%, var(--surface-subtle));
+  border: 1px solid color-mix(in srgb, var(--apple-blue) 35%, var(--separator));
+  flex-wrap: wrap;
+}
+
+.usb-preview-meta {
+  min-width: 140px;
+  max-width: 240px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.usb-preview-meta strong,
+.usb-preview-meta span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usb-preview-meta strong { font-size: 0.84rem; }
+.usb-preview-meta span { font-size: 0.74rem; color: var(--text-secondary); }
+
+#usbPreviewSeek {
+  flex: 1;
+  min-width: 120px;
+}
+
+.usb-preview-time {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.usb-selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--surface-subtle);
+  flex-wrap: wrap;
+}
+
+.usb-selection-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.usb-danger-pill,
+.usb-danger-text {
+  color: #ff453a !important;
+}
+
+.usb-entries-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usb-entries-empty {
+  padding: 20px;
+  text-align: center;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+
+.usb-entry-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 11px;
+  border-radius: 13px;
+  border: 1px solid var(--separator);
+  background: var(--surface-subtle);
+  flex-wrap: wrap;
+}
+
+.usb-entry-row:hover {
+  background: var(--surface-hover);
+}
+
+.usb-entry-main {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.usb-folder-icon {
+  font-size: 1.35rem;
+  line-height: 1;
+}
+
+.usb-track-thumb {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  background: var(--surface-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  flex-shrink: 0;
+  font-size: 1.1rem;
+  color: var(--text-secondary);
+}
+
+.usb-track-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.usb-entry-copy {
+  flex: 1;
+  min-width: 180px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usb-track-title-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.usb-entry-copy strong {
+  font-size: 0.88rem;
+}
+
+.usb-entry-copy > span {
+  font-size: 0.77rem;
+  color: var(--text-secondary);
+}
+
+.usb-filename-sub {
+  font-size: 0.71rem !important;
+  color: var(--text-tertiary) !important;
+}
+
+.usb-embedded-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(52, 199, 89, 0.16);
+  color: #34c759;
+  font-size: 0.67rem;
+  font-weight: 700;
+}
+
+.usb-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.usb-row-action-btn {
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.usb-row-action-btn:hover {
+  background: color-mix(in srgb, var(--apple-blue) 18%, var(--surface-hover));
+}
+
+.usb-row-action-btn.is-play {
+  background: rgba(0, 122, 255, 0.16);
+  color: var(--apple-blue);
+}
+
+.usb-folder-picker-list,
+.usb-copy-lib-list {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.usb-copy-options-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+.usb-copy-lib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--separator);
+  cursor: pointer;
+}
+
+.usb-copy-lib-row:last-child {
+  border-bottom: none;
+}
+
+.usb-copy-lib-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.usb-copy-lib-info strong { font-size: 0.86rem; }
+.usb-copy-lib-info span { font-size: 0.75rem; color: var(--text-secondary); }
+

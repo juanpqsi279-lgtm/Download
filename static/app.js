@@ -4,9 +4,21 @@
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
   const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
-  const FALLBACK_APP_VERSION = "1.7.3";
+  const FALLBACK_APP_VERSION = "1.8.0";
 
   const WHATS_NEW_HISTORY = [
+    {
+      version: "1.8.0",
+      title: "Modo USB (Grabar música directo a USB) y actualización nativa SideStore iOS",
+      summary: "Descarga, etiqueta y organiza memorias USB directo sin guardar copias en tu PC, más actualización directa en iOS con SideStore.",
+      highlights: [
+        "Nuevo Modo USB en Windows y Linux: detecta memorias USB (FAT32, exFAT, NTFS), muestra espacio libre y permite grabar canciones o playlists completas directo a la USB sin dejar archivos en tu PC.",
+        "Gestor completo de contenido USB: explora carpetas, crea subcarpetas, renombra archivos o carpetas, mueve elementos, elimina pistas, copia desde tu biblioteca local y expulsa la USB de forma segura.",
+        "Modo Autoestéreo / Bocina (FAT32 + ID3v2.3 + ID3v1): limpia nombres sin emojis ni caracteres problemáticos, numera pistas (01, 02...) y organiza por Artista o Artista / Álbum.",
+        "Metadatos y carátulas reales incrustados dentro de cada archivo de la USB (individual o por lote) para verse en autoestéreos y reproductores externos.",
+        "Actualización nativa en iPhone/iPad integrada directamente con SideStore y AltStore desde Ajustes.",
+      ],
+    },
     {
       version: "1.7.3",
       title: "Instalador .exe restaurado, metadatos reales y correcciones críticas",
@@ -133,6 +145,7 @@
   const VIEW_TITLES = {
     download: "Descargar",
     player: "Reproductor",
+    usb: "Grabar USB",
     activity: "Actividad",
     engines: "Motores",
     settings: "Ajustes",
@@ -161,6 +174,7 @@
 
   const els = {
     sidebarNav: document.getElementById("sidebarNav"),
+    sidebarUsbBtn: document.getElementById("sidebarUsbBtn"),
     mobileTabCapsule: document.getElementById("mobileTabCapsule"),
     viewTitle: document.getElementById("viewTitle"),
     mobileLargeTitle: document.getElementById("mobileLargeTitle"),
@@ -312,6 +326,10 @@
     return Boolean(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.iosBridge);
   }
 
+  function isIOSPlatform() {
+    return Boolean(state.appInfo && state.appInfo.platform === "ios");
+  }
+
   function isMobileNative() {
     return Boolean(
       (state.appInfo && (state.appInfo.platform === "android" || state.appInfo.platform === "ios")) ||
@@ -359,6 +377,9 @@
       if (view === "player" && typeof window.ExclaimPlayer.onViewActivated === "function") {
         window.ExclaimPlayer.onViewActivated();
       }
+    }
+    if (view === "usb" && window.ExclaimUSB && typeof window.ExclaimUSB.onViewActivated === "function") {
+      window.ExclaimUSB.onViewActivated();
     }
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
@@ -614,6 +635,13 @@
     const clean = dirPath || "";
     const desktop = isDesktopMode();
     const mobileNative = isMobileNative();
+    const showUsb = desktop && !mobileNative;
+    if (els.sidebarUsbBtn) {
+      els.sidebarUsbBtn.hidden = !showUsb;
+    }
+    if (window.ExclaimUSB && typeof window.ExclaimUSB.setDesktopReady === "function") {
+      window.ExclaimUSB.setDesktopReady(showUsb);
+    }
     els.folderPill.hidden = !desktop || !clean;
     els.modalFolderSection.hidden = !desktop || !clean;
     els.quickFolderBtn.hidden = mobileNative;
@@ -757,6 +785,9 @@
       : false;
     const canSelfUpdate = Boolean(available && data.asset_url && data.asset_name && selfUpdateSupported);
     els.installAppUpdateBtn.hidden = !canSelfUpdate;
+    if (canSelfUpdate && isIOSPlatform() && !els.installAppUpdateBtn.disabled) {
+      els.installAppUpdateBtn.textContent = "Actualizar en SideStore";
+    }
   }
 
   function updateClearButton() {
@@ -2079,7 +2110,7 @@
   els.installAppUpdateBtn.addEventListener("click", async () => {
     if (!state.updateInfo || !state.updateInfo.asset_url) return;
     els.installAppUpdateBtn.disabled = true;
-    els.installAppUpdateBtn.textContent = "Descargando...";
+    els.installAppUpdateBtn.textContent = isIOSPlatform() ? "Abriendo SideStore..." : "Descargando...";
     try {
       const resp = await fetch("/api/updates/app", {
         method: "POST",
@@ -2097,12 +2128,19 @@
       if (data.permission_required) {
         els.installAppUpdateBtn.disabled = false;
         els.installAppUpdateBtn.textContent = "Reintentar instalación";
+      } else if (isIOSPlatform()) {
+        setTimeout(() => {
+          els.installAppUpdateBtn.disabled = false;
+          els.installAppUpdateBtn.textContent = "Actualizar en SideStore";
+        }, 1500);
       }
     } catch (err) {
       els.appUpdateText.textContent =
         err instanceof Error ? err.message : "No se pudo descargar la actualización.";
       els.installAppUpdateBtn.disabled = false;
-      els.installAppUpdateBtn.textContent = "Instalar actualización";
+      els.installAppUpdateBtn.textContent = isIOSPlatform()
+        ? "Actualizar en SideStore"
+        : "Instalar actualización";
     }
   });
 
@@ -2152,6 +2190,17 @@
         setTimeout(() => { els.copySideStoreUrlBtn.textContent = "Copiar URL"; }, 1800);
       } catch {
         // Ignore clipboard fallback
+      }
+    });
+  }
+
+  if (els.openSideStoreBtn) {
+    els.openSideStoreBtn.addEventListener("click", (e) => {
+      const targetUrl = els.openSideStoreBtn.getAttribute("href") || "";
+      if (!targetUrl) return;
+      if (hasIOSBridge()) {
+        e.preventDefault();
+        window.webkit.messageHandlers.iosBridge.postMessage({ action: "openExternalUrl", url: targetUrl });
       }
     });
   }

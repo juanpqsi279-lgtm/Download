@@ -520,9 +520,12 @@ def _build_media_item(
     stat = path.stat()
     ext = path.suffix.lower()
     kind = "audio" if ext in AUDIO_EXTS else "video"
-    meta = _probe_media_tags(path, stat.st_mtime_ns, stat.st_size)
+    meta = probe_media_tags_direct(path, stat_mtime_ns=stat.st_mtime_ns, stat_size=stat.st_size)
 
-    has_cover = bool(meta["has_cover"]) or (_find_sidecar_cover(path) is not None) or (_find_folder_cover(path.parent) is not None)
+    if source == "usb":
+        has_cover = bool(meta["has_cover"])
+    else:
+        has_cover = bool(meta["has_cover"]) or (_find_sidecar_cover(path) is not None) or (_find_folder_cover(path.parent) is not None)
 
     return {
         "path": str(path),
@@ -1113,12 +1116,142 @@ def embed_id3v2_into_wav(
                 pass
 
 
+def probe_media_tags_direct(
+    path: Path,
+    *,
+    stat_mtime_ns: int | None = None,
+    stat_size: int | None = None,
+) -> dict[str, Any]:
+    """Probe media tags directly from a file without checking library allowlists."""
+    resolved = path.resolve()
+    if stat_mtime_ns is None or stat_size is None:
+        st = resolved.stat()
+        stat_mtime_ns = st.st_mtime_ns
+        stat_size = st.st_size
+    meta = _probe_media_tags(resolved, stat_mtime_ns, stat_size)
+    if not meta.get("has_cover") and resolved.suffix.lower() == ".wav":
+        try:
+            if _extract_existing_wav_apic(resolved.read_bytes()) is not None:
+                meta["has_cover"] = True
+        except OSError:
+            pass
+    return meta
+
+
+def extract_embedded_cover_only(resolved: Path) -> tuple[bytes, str] | None:
+    """Extract cover art stored strictly inside the media file binary (no sidecar files)."""
+    if not resolved.is_file():
+        return None
+    ext = resolved.suffix.lower()
+    if ext == ".wav":
+        try:
+            apic = _extract_existing_wav_apic(resolved.read_bytes())
+            if apic is not None:
+                return apic
+        except OSError:
+            pass
+    if ext in VIDEO_EXTS:
+        ffmpeg = resolve_binary("ffmpeg")
+        if ffmpeg:
+            try:
+                proc = subprocess.run(
+                    [
+                        ffmpeg,
+                        "-v",
+                        "error",
+                        "-ss",
+                        "1",
+                        "-i",
+                        str(resolved),
+                        "-an",
+                        "-vcodec",
+                        "mjpeg",
+                        "-vf",
+                        "scale=640:-2",
+                        "-frames:v",
+                        "1",
+                        "-f",
+                        "image2pipe",
+                        "-",
+                    ],
+                    **_subprocess_kwargs(),
+                )
+                if proc.returncode == 0 and proc.stdout and len(proc.stdout) > 64:
+                    return (proc.stdout, "image/jpeg")
+            except Exception:
+                pass
+    return _extract_ffmpeg_cover_bytes(resolved)
+
+
+def _match_download_entry(
+    media_path: Path,
+    entries: list[dict[str, Any]],
+) -> dict[str, Any]:
+    if len(entries) == 1:
+        return entries[0]
+    stem_lower = media_path.stem.lower()
+    for idx, entry in enumerate(entries, start=1):
+        entry_title = str(entry.get("title") or "").strip().lower()
+        if entry_title and entry_title in stem_lower:
+            return entry
+        if stem_lower.startswith(f"{idx:02d} - ") or stem_lower.startswith(f"{idx:03d} - "):
+            return entry
+    return {}
+
+
+def _extract_entry_metadata_fallbacks(
+    media_path: Path,
+    probed: dict[str, Any],
+    matched_entry: dict[str, Any],
+    playlist_album: str,
+) -> dict[str, str]:
+    rel_year = ""
+    if matched_entry.get("release_year"):
+        rel_year = str(matched_entry["release_year"])
+    elif matched_entry.get("upload_date"):
+        rel_year = str(matched_entry["upload_date"])[:4]
+
+    track_fallback = ""
+    if matched_entry.get("track_number"):
+        track_fallback = str(matched_entry["track_number"])
+    elif matched_entry.get("playlist_index"):
+        track_fallback = str(matched_entry["playlist_index"])
+
+    return {
+        "title": str(probed.get("title") or matched_entry.get("track") or matched_entry.get("title") or media_path.stem).strip(),
+        "artist": str(
+            probed.get("artist")
+            or matched_entry.get("artist")
+            or matched_entry.get("creator")
+            or matched_entry.get("uploader")
+            or matched_entry.get("channel")
+            or ""
+        ).strip(),
+        "album": str(probed.get("album") or matched_entry.get("album") or playlist_album or "").strip(),
+        "year": str(probed.get("year") or rel_year or "").strip(),
+        "genre": str(probed.get("genre") or matched_entry.get("genre") or "").strip(),
+        "track": str(probed.get("track") or track_fallback or "").strip(),
+    }
+
+
 def finalize_downloaded_wav_metadata(
     job_dir: Path,
     files: list[Path],
     info: dict[str, Any] | None = None,
 ) -> None:
     """Embed downloaded thumbnails and fallback tags as ID3v2.3 ('id3 ') chunks into WAV downloads."""
+    finalize_downloaded_audio_metadata(job_dir, files, info, wav_only=True)
+
+
+def finalize_downloaded_audio_metadata(
+    job_dir: Path,
+    files: list[Path],
+    info: dict[str, Any] | None = None,
+    *,
+    force_mp3_id3v23: bool = False,
+    wav_only: bool = False,
+) -> None:
+    """Embed real tags and downloaded thumbnails directly inside finished audio files."""
     if not job_dir.is_dir():
         return
 
@@ -1139,82 +1272,73 @@ def finalize_downloaded_wav_metadata(
             entries = [info]
 
     for media_path in files:
-        if not media_path.is_file() or media_path.suffix.lower() != ".wav":
+        if not media_path.is_file():
+            continue
+        ext = media_path.suffix.lower()
+        if ext not in AUDIO_EXTS:
+            continue
+        if wav_only and ext != ".wav":
             continue
 
         matched_thumb = thumb_by_stem.get(media_path.stem)
         if matched_thumb is None and len(thumb_files) == 1 and len(files) == 1:
             matched_thumb = thumb_files[0]
 
-        cover_bytes: bytes | None = None
-        cover_mime: str | None = None
-        if matched_thumb is not None and matched_thumb.is_file():
-            raw_img = matched_thumb.read_bytes()
-            if len(raw_img) > 32:
-                detected_mime = _detect_image_mime(raw_img, matched_thumb.suffix)
-                if detected_mime in {"image/jpeg", "image/png"}:
-                    cover_bytes = raw_img
-                    cover_mime = detected_mime
-                else:
-                    converted = _convert_image_to_jpeg(raw_img, matched_thumb.suffix)
-                    if converted:
-                        cover_bytes = converted
-                        cover_mime = "image/jpeg"
+        probed = probe_media_tags_direct(media_path)
+        matched_entry = _match_download_entry(media_path, entries)
+        fields = _extract_entry_metadata_fallbacks(media_path, probed, matched_entry, playlist_album)
 
-        st = media_path.stat()
-        probed = _probe_media_tags(media_path, st.st_mtime_ns, st.st_size)
+        if ext == ".wav":
+            cover_bytes: bytes | None = None
+            cover_mime: str | None = None
+            if matched_thumb is not None and matched_thumb.is_file():
+                raw_img = matched_thumb.read_bytes()
+                if len(raw_img) > 32:
+                    detected_mime = _detect_image_mime(raw_img, matched_thumb.suffix)
+                    if detected_mime in {"image/jpeg", "image/png"}:
+                        cover_bytes = raw_img
+                        cover_mime = detected_mime
+                    else:
+                        converted = _convert_image_to_jpeg(raw_img, matched_thumb.suffix)
+                        if converted:
+                            cover_bytes = converted
+                            cover_mime = "image/jpeg"
+            embed_id3v2_into_wav(
+                media_path,
+                title=fields["title"],
+                artist=fields["artist"],
+                album=fields["album"],
+                year=fields["year"],
+                genre=fields["genre"],
+                track=fields["track"],
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+            )
+            continue
 
-        matched_entry: dict[str, Any] = {}
-        if len(entries) == 1:
-            matched_entry = entries[0]
-        elif entries:
-            stem_lower = media_path.stem.lower()
-            for idx, entry in enumerate(entries, start=1):
-                entry_title = str(entry.get("title") or "").strip().lower()
-                if entry_title and entry_title in stem_lower:
-                    matched_entry = entry
-                    break
-                if stem_lower.startswith(f"{idx:02d} - "):
-                    matched_entry = entry
-                    break
-
-        rel_year = ""
-        if matched_entry.get("release_year"):
-            rel_year = str(matched_entry["release_year"])
-        elif matched_entry.get("upload_date"):
-            rel_year = str(matched_entry["upload_date"])[:4]
-
-        track_fallback = ""
-        if matched_entry.get("track_number"):
-            track_fallback = str(matched_entry["track_number"])
-        elif matched_entry.get("playlist_index"):
-            track_fallback = str(matched_entry["playlist_index"])
-
-        title_val = str(probed.get("title") or matched_entry.get("track") or matched_entry.get("title") or media_path.stem).strip()
-        artist_val = str(
-            probed.get("artist")
-            or matched_entry.get("artist")
-            or matched_entry.get("creator")
-            or matched_entry.get("uploader")
-            or matched_entry.get("channel")
-            or ""
-        ).strip()
-        album_val = str(probed.get("album") or matched_entry.get("album") or playlist_album or "").strip()
-        year_val = str(probed.get("year") or rel_year or "").strip()
-        genre_val = str(probed.get("genre") or matched_entry.get("genre") or "").strip()
-        track_val = str(probed.get("track") or track_fallback or "").strip()
-
-        embed_id3v2_into_wav(
-            media_path,
-            title=title_val,
-            artist=artist_val,
-            album=album_val,
-            year=year_val,
-            genre=genre_val,
-            track=track_val,
-            cover_bytes=cover_bytes,
-            cover_mime=cover_mime,
+        needs_cover = (not probed.get("has_cover")) and (matched_thumb is not None and matched_thumb.is_file())
+        needs_missing_tags = any(
+            (not probed.get(k)) and bool(fields.get(k))
+            for k in ("title", "artist", "album", "year", "track")
         )
+        if needs_cover or needs_missing_tags or (force_mp3_id3v23 and ext == ".mp3"):
+            try:
+                _apply_audio_metadata_core(
+                    media_path,
+                    title=fields["title"],
+                    artist=fields["artist"],
+                    album=fields["album"],
+                    year=fields["year"],
+                    genre=fields["genre"],
+                    track=fields["track"],
+                    cover_file_override=matched_thumb if needs_cover else None,
+                    allow_sidecar_fallback=False,
+                    delete_sidecar=False,
+                    source="usb",
+                )
+            except Exception:
+                # Never fail a completed download if optional tag re-muxing fails
+                pass
 
     for tfile in thumb_files:
         try:
@@ -1308,6 +1432,40 @@ def apply_audio_metadata(
     if not is_allowed_media_path(path):
         raise PermissionError("Ruta de archivo fuera de las carpetas permitidas.")
     resolved = path.resolve()
+    source = "imported" if IMPORTED_MEDIA_DIR.resolve() in resolved.parents else "downloaded"
+    return _apply_audio_metadata_core(
+        resolved,
+        title=title,
+        artist=artist,
+        album=album,
+        year=year,
+        genre=genre,
+        track=track,
+        cover_url=cover_url,
+        cover_base64=cover_base64,
+        allow_sidecar_fallback=True,
+        delete_sidecar=True,
+        source=source,
+    )
+
+
+def _apply_audio_metadata_core(
+    resolved: Path,
+    *,
+    title: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    year: str | None = None,
+    genre: str | None = None,
+    track: str | None = None,
+    cover_url: str | None = None,
+    cover_base64: str | None = None,
+    cover_file_override: Path | None = None,
+    allow_sidecar_fallback: bool = True,
+    delete_sidecar: bool = True,
+    source: str = "downloaded",
+) -> dict[str, Any]:
+    """Write real embedded tags and cover art directly into a resolved audio file."""
     if not resolved.is_file():
         raise FileNotFoundError("El archivo de audio ya no existe.")
     ext = resolved.suffix.lower()
@@ -1319,7 +1477,7 @@ def apply_audio_metadata(
         raise RuntimeError("FFmpeg no está disponible para guardar metadatos.")
 
     stat = resolved.stat()
-    existing_tags = _probe_media_tags(resolved, stat.st_mtime_ns, stat.st_size)
+    existing_tags = probe_media_tags_direct(resolved, stat_mtime_ns=stat.st_mtime_ns, stat_size=stat.st_size)
 
     def _pick(new_val: str | None, existing_key: str) -> str:
         if new_val is not None:
@@ -1334,17 +1492,25 @@ def apply_audio_metadata(
     merged_track = _pick(track, "track")
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="exclaim_tag_"))
-    tmp_out = resolved.with_name(f"{resolved.stem}.tagging_tmp{resolved.suffix}")
+    tmp_out = resolved.parent / f".exclaim_tag_{uuid.uuid4().hex[:8]}{resolved.suffix}"
 
     try:
         cover_file = _resolve_cover_temp_file(cover_url, cover_base64, tmp_dir)
+        if cover_file is None and cover_file_override is not None and cover_file_override.is_file():
+            raw_override = cover_file_override.read_bytes()
+            if len(raw_override) > 32:
+                cov_ext = cover_file_override.suffix.lower() or ".jpg"
+                copied = tmp_dir / f"override_{uuid.uuid4().hex[:8]}{cov_ext}"
+                copied.write_bytes(raw_override)
+                cover_file = copied
+
         cover_bytes: bytes | None = None
         cover_mime: str | None = None
 
         if cover_file is not None:
             cover_bytes = cover_file.read_bytes()
             cover_mime = _detect_image_mime(cover_bytes, cover_file.suffix)
-        else:
+        elif allow_sidecar_fallback:
             # Preserve or migrate any legacy sidecar cover when editing text fields
             if not existing_tags.get("has_cover"):
                 sidecar = _find_sidecar_cover(resolved)
@@ -1466,12 +1632,16 @@ def apply_audio_metadata(
                 )
 
         _replace_file_with_retry(tmp_out, resolved)
-        if cover_bytes is not None:
+        if delete_sidecar and cover_bytes is not None:
             _delete_sidecar_cover(resolved)
         _invalidate_caches_for(resolved)
         _flush_disk_cache()
-        source = "imported" if IMPORTED_MEDIA_DIR.resolve() in resolved.parents else "downloaded"
-        return _build_media_item(resolved, source=source, folder_path=resolved.parent.name, folder_group=resolved.parent.name)
+        return _build_media_item(
+            resolved,
+            source=source,
+            folder_path=resolved.parent.name,
+            folder_group=resolved.parent.name,
+        )
     finally:
         if tmp_out.exists():
             try:

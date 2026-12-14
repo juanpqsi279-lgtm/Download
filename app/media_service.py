@@ -704,14 +704,17 @@ def build_download_ydl_opts(
 ) -> dict[str, Any]:
     """Construct yt-dlp options for single or playlist video/audio downloads."""
     opts = build_base_ydl_opts()
+    is_usb_job = bool(getattr(req, "usb_drive_root", None))
     if req.is_playlist:
         opts["noplaylist"] = False
         valid_items = sorted({int(i) for i in (req.playlist_items or []) if 1 <= int(i) <= 1000})
         opts["playlist_items"] = ",".join(str(i) for i in valid_items) if valid_items else "1-200"
         opts["ignoreerrors"] = "only_download"
-        opts["outtmpl"] = str(job_dir / "%(autonumber)02d - %(title).100B.%(ext)s")
+        tpl = "%(autonumber)03d - %(title).80B.%(ext)s" if is_usb_job else "%(autonumber)02d - %(title).100B.%(ext)s"
+        opts["outtmpl"] = str(job_dir / tpl)
     else:
-        opts["outtmpl"] = str(job_dir / "%(title).120B.%(ext)s")
+        tpl = "%(title).90B.%(ext)s" if is_usb_job else "%(title).120B.%(ext)s"
+        opts["outtmpl"] = str(job_dir / tpl)
 
     opts["overwrites"] = True
     opts["progress_hooks"] = [progress_hook]
@@ -745,6 +748,7 @@ def build_download_ydl_opts(
             if req.audio_format == "mp3":
                 opts["postprocessor_args"] = {
                     "metadata": ["-id3v2_version", "3", "-write_id3v1", "1"],
+                    "embedthumbnail+ffmpeg_o": ["-id3v2_version", "3", "-write_id3v1", "1"],
                 }
 
     if postprocessors:

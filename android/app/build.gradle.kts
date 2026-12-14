@@ -13,8 +13,8 @@ android {
         applicationId = "com.juancorporation.exclaimdownload"
         minSdk = 24
         targetSdk = 35
-        versionCode = 10703
-        versionName = "1.7.3"
+        versionCode = 10800
+        versionName = "1.8.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -81,7 +81,7 @@ android {
 
 val syncWebAssets by tasks.registering(Copy::class) {
     from(rootProject.file("../static")) {
-        include("index.html", "styles.css", "app.js", "player.js", "icon.png")
+        include("index.html", "styles.css", "app.js", "player.js", "usb.js", "icon.png")
     }
     into(layout.projectDirectory.dir("src/main/assets/static"))
 }

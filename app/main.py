@@ -70,8 +70,31 @@ from app.schemas import (
     PlaylistUpdateRequest,
     SettingsUpdateRequest,
     SubtitleGenerateRequest,
+    UsbCopyLibraryRequest,
+    UsbDeleteRequest,
+    UsbEjectRequest,
+    UsbMetadataApplyRequest,
+    UsbMkdirRequest,
+    UsbMoveRequest,
+    UsbOrganizeRequest,
+    UsbRenameRequest,
 )
 from app.updater import check_app_update, download_and_apply_app_update, update_ytdlp_engine
+from app.usb_service import (
+    apply_usb_metadata,
+    browse_usb_directory,
+    copy_library_tracks_to_usb,
+    create_usb_folder,
+    delete_usb_entries,
+    eject_usb_drive,
+    get_usb_cover,
+    get_usb_stream_file,
+    is_path_in_any_usb,
+    list_usb_drives,
+    move_usb_entries,
+    organize_usb_folder,
+    rename_usb_entry,
+)
 
 MAX_THUMBNAIL_BYTES = 5 * 1024 * 1024
 CLEANUP_INTERVAL_SECONDS = 300
@@ -86,6 +109,7 @@ async def _periodic_cleanup() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
     ensure_runtime_paths()
+    job_manager.ensure_started()
     job_manager.cleanup_stale_directories()
     cleanup_task = asyncio.create_task(_periodic_cleanup())
     try:
@@ -172,7 +196,7 @@ async def api_update_app(req: AppUpdateRequest) -> dict[str, object]:
 
 
 def _is_allowed_local_path(target: Path) -> bool:
-    if job_manager.is_known_saved_file(target) or is_allowed_media_path(target):
+    if job_manager.is_known_saved_file(target) or is_allowed_media_path(target) or is_path_in_any_usb(target):
         return True
     try:
         resolved = target.resolve()
@@ -270,13 +294,20 @@ async def proxy_thumbnail(url: str = Query(..., min_length=1, max_length=2048)) 
 
 @app.post("/api/downloads", response_model=JobStatusResponse)
 async def create_download(req: DownloadRequest) -> JobStatusResponse:
+    if req.usb_drive_root and not is_desktop_mode():
+        raise HTTPException(status_code=403, detail="El modo USB solo está disponible en la aplicación de escritorio.")
     try:
         cleaned_url = validate_url(req.url)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     normalized_req = req.model_copy(update={"url": cleaned_url})
-    job = job_manager.create_job(normalized_req)
+    try:
+        job = job_manager.create_job(normalized_req)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return job.to_response()
 
 
@@ -575,6 +606,190 @@ async def api_library_generate_subtitles(req: SubtitleGenerateRequest) -> dict[s
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except RuntimeError as exc:
         raise HTTPException(status_code=501, detail=str(exc)) from exc
+
+
+def _require_desktop_usb() -> None:
+    if not is_desktop_mode():
+        raise HTTPException(status_code=403, detail="El Modo USB solo está disponible en la aplicación de escritorio.")
+
+
+def _raise_usb_http_error(exc: Exception) -> None:
+    if isinstance(exc, PermissionError):
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    if isinstance(exc, FileNotFoundError):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, ValueError):
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@app.get("/api/usb/drives")
+async def api_usb_drives() -> dict[str, object]:
+    _require_desktop_usb()
+    drives = await asyncio.to_thread(list_usb_drives)
+    return {"drives": drives}
+
+
+@app.get("/api/usb/browse")
+async def api_usb_browse(
+    root: str = Query(..., min_length=1, max_length=512),
+    path: str = Query(default="", max_length=512),
+) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(browse_usb_directory, root, path)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/mkdir")
+async def api_usb_mkdir(req: UsbMkdirRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(
+            create_usb_folder,
+            req.root,
+            req.parent_rel,
+            req.name,
+            car_safe=req.car_safe,
+        )
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/rename")
+async def api_usb_rename(req: UsbRenameRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(
+            rename_usb_entry,
+            req.root,
+            req.path,
+            req.new_name,
+            car_safe=req.car_safe,
+        )
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/delete")
+async def api_usb_delete(req: UsbDeleteRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(delete_usb_entries, req.root, req.paths)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/move")
+async def api_usb_move(req: UsbMoveRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(move_usb_entries, req.root, req.paths, req.dest_rel)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/organize")
+async def api_usb_organize(req: UsbOrganizeRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(
+            organize_usb_folder,
+            req.root,
+            req.target_rel,
+            req.strategy,
+            car_safe=req.car_safe,
+        )
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/copy-from-library")
+async def api_usb_copy_from_library(req: UsbCopyLibraryRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(
+            copy_library_tracks_to_usb,
+            req.root,
+            req.dest_rel,
+            req.source_paths,
+            car_safe=req.car_safe,
+            renumber=req.renumber,
+        )
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/metadata/apply")
+async def api_usb_metadata_apply(req: UsbMetadataApplyRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        item = await asyncio.to_thread(
+            apply_usb_metadata,
+            req.root,
+            req.path,
+            title=req.title,
+            artist=req.artist,
+            album=req.album,
+            year=req.year,
+            genre=req.genre,
+            track=req.track,
+            cover_url=req.cover_url,
+            cover_base64=req.cover_base64,
+        )
+        return {"item": item}
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.get("/api/usb/cover")
+async def api_usb_cover(
+    root: str = Query(..., min_length=1, max_length=512),
+    path: str = Query(..., min_length=1, max_length=1024),
+) -> Response:
+    _require_desktop_usb()
+    try:
+        cover = await asyncio.to_thread(get_usb_cover, root, path)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+    if cover is None:
+        raise HTTPException(status_code=404, detail="Carátula incrustada no encontrada.")
+    data, mime = cover
+    return Response(
+        content=data,
+        media_type=mime,
+        headers={
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@app.get("/api/usb/stream")
+async def api_usb_stream(
+    root: str = Query(..., min_length=1, max_length=512),
+    path: str = Query(..., min_length=1, max_length=1024),
+) -> FileResponse:
+    _require_desktop_usb()
+    try:
+        resolved = await asyncio.to_thread(get_usb_stream_file, root, path)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+    return FileResponse(
+        path=resolved,
+        media_type=guess_media_mime(resolved),
+        headers={"Accept-Ranges": "bytes"},
+    )
+
+
+@app.post("/api/usb/eject")
+async def api_usb_eject(req: UsbEjectRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return await asyncio.to_thread(eject_usb_drive, req.root)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
 
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

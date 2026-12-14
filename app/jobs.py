@@ -137,13 +137,34 @@ class JobManager:
     """Thread-safe download job orchestrator with SSE push support and TTL cleanup."""
 
     def __init__(self, max_workers: int = MAX_CONCURRENT_DOWNLOADS) -> None:
+        self._max_workers = max_workers
         self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="exclaim-dl-job")
         self._lock = threading.Lock()
         self._jobs: dict[str, JobState] = {}
 
+    def ensure_started(self) -> None:
+        """Ensure the background worker executor is active (supports server restarts / test reuse)."""
+        with self._lock:
+            if getattr(self._executor, "_shutdown", False):
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._max_workers,
+                    thread_name_prefix="exclaim-dl-job",
+                )
+
     def create_job(self, req: DownloadRequest) -> JobState:
         job_id = uuid.uuid4().hex[:12]
-        job_dir = DOWNLOADS_DIR / job_id
+        if req.usb_drive_root:
+            from app.usb_service import USB_TMP_DIRNAME, resolve_usb_drive, resolve_usb_rel_path
+
+            drive = resolve_usb_drive(req.usb_drive_root)
+            if not drive["writable"]:
+                raise PermissionError("La memoria USB está protegida contra escritura.")
+            if drive["free_bytes"] < 15 * 1024 * 1024:
+                raise ValueError("La memoria USB tiene muy poco espacio libre (menos de 15 MB).")
+            resolve_usb_rel_path(drive["root_path"], req.usb_target_rel or "")
+            job_dir = Path(drive["root_path"]).resolve() / USB_TMP_DIRNAME / job_id
+        else:
+            job_dir = DOWNLOADS_DIR / job_id
         job_dir.mkdir(parents=True, exist_ok=True)
 
         total_items = (
@@ -302,6 +323,65 @@ class JobManager:
 
         self._notify_subscribers(subs, snapshot)
 
+    def _finalize_usb_files(
+        self,
+        req: DownloadRequest,
+        job_dir: Path,
+        files: list[Path],
+        info: dict[str, Any] | None,
+    ) -> tuple[Path, list[Path]]:
+        from app.usb_service import (
+            get_next_usb_track_number,
+            resolve_usb_drive,
+            resolve_usb_rel_path,
+            sanitize_usb_name,
+            strip_track_number_prefix,
+        )
+
+        drive = resolve_usb_drive(req.usb_drive_root or "")
+        base_dest = resolve_usb_rel_path(drive["root_path"], req.usb_target_rel or "")
+        if req.is_playlist and req.usb_create_playlist_folder:
+            folder_name = sanitize_usb_name(
+                (info.get("title") if isinstance(info, dict) else None) or req.title_hint or "Playlist",
+                is_folder=True,
+                car_safe=req.usb_car_safe,
+            )
+            dest_folder = base_dest / folder_name
+        else:
+            dest_folder = base_dest
+        dest_folder.mkdir(parents=True, exist_ok=True)
+
+        next_num = get_next_usb_track_number(dest_folder) if req.usb_numbering else 0
+        width = 3 if (next_num + len(files)) >= 100 else 2
+        moved_files: list[Path] = []
+
+        for idx, src in enumerate(files):
+            base_stem = strip_track_number_prefix(src.stem) if (req.usb_numbering or req.is_playlist) else src.stem
+            if req.usb_numbering:
+                raw_name = f"{next_num + idx:0{width}d} - {base_stem}{src.suffix}"
+            elif req.is_playlist:
+                raw_name = f"{base_stem}{src.suffix}"
+            else:
+                raw_name = src.name
+
+            clean_name = sanitize_usb_name(raw_name, is_folder=False, car_safe=req.usb_car_safe)
+            staged = job_dir / clean_name
+            if staged.resolve() != src.resolve():
+                if staged.exists():
+                    counter = 1
+                    while True:
+                        alt = job_dir / f"{Path(clean_name).stem} ({counter}){src.suffix}"
+                        if not alt.exists():
+                            staged = alt
+                            break
+                        counter += 1
+                src.rename(staged)
+            else:
+                staged = src
+            moved_files.append(move_to_unique_destination(staged, dest_folder))
+
+        return dest_folder, moved_files
+
     def _run_job(self, job_id: str) -> None:
         with self._lock:
             job = self._jobs.get(job_id)
@@ -441,6 +521,8 @@ class JobManager:
                     percent=99.0,
                 )
 
+        is_usb_job = bool(req.usb_drive_root)
+        usb_tmp_base = job_dir.parent if is_usb_job else None
         try:
             ydl_opts = build_download_ydl_opts(req, job_dir, progress_hook, postprocessor_hook)
             with YoutubeDL(ydl_opts) as ydl:
@@ -451,17 +533,40 @@ class JobManager:
 
             if req.is_playlist:
                 files = find_output_files(job_dir)
-                if req.mode == "audio" and req.embed_metadata and req.audio_format == "wav":
-                    from app.library_service import finalize_downloaded_wav_metadata
+                if req.mode == "audio" and req.embed_metadata:
+                    if is_usb_job:
+                        from app.library_service import finalize_downloaded_audio_metadata
 
-                    finalize_downloaded_wav_metadata(job_dir, files, info if isinstance(info, dict) else None)
+                        finalize_downloaded_audio_metadata(
+                            job_dir,
+                            files,
+                            info if isinstance(info, dict) else None,
+                            force_mp3_id3v23=(req.usb_car_safe or req.audio_format == "mp3"),
+                        )
+                    elif req.audio_format == "wav":
+                        from app.library_service import finalize_downloaded_wav_metadata
+
+                        finalize_downloaded_wav_metadata(job_dir, files, info if isinstance(info, dict) else None)
+
                 folder_name = sanitize_folder_name(
                     (info.get("title") if isinstance(info, dict) else None) or req.title_hint or "Playlist"
                 )
                 is_persistent = False
                 saved_path: str | None = None
 
-                if is_desktop_mode():
+                if is_usb_job:
+                    dest_folder, moved_files = self._finalize_usb_files(
+                        req, job_dir, files, info if isinstance(info, dict) else None
+                    )
+                    shutil.rmtree(job_dir, ignore_errors=True)
+                    is_persistent = True
+                    saved_path = str(dest_folder)
+                    filesize = sum(f.stat().st_size for f in moved_files)
+                    output_ref: Path = dest_folder
+                    filename_val = dest_folder.name
+                    count = len(moved_files)
+                    stage_msg = f"¡{count} pistas grabadas en USB ({dest_folder.name})!"
+                elif is_desktop_mode():
                     dest_folder = get_download_dir() / folder_name
                     dest_folder.mkdir(parents=True, exist_ok=True)
                     moved_files = [move_to_unique_destination(f, dest_folder) for f in files]
@@ -469,7 +574,7 @@ class JobManager:
                     is_persistent = True
                     saved_path = str(dest_folder)
                     filesize = sum(f.stat().st_size for f in moved_files)
-                    output_ref: Path = dest_folder
+                    output_ref = dest_folder
                     filename_val = dest_folder.name
                     count = len(moved_files)
                     stage_msg = f"¡{count} archivos guardados en {dest_folder.name}!"
@@ -516,14 +621,33 @@ class JobManager:
                     info = entries[0]
 
             output_file = find_output_file(job_dir, last_postprocessed_file[0])
-            if req.mode == "audio" and req.embed_metadata and req.audio_format == "wav":
-                from app.library_service import finalize_downloaded_wav_metadata
+            if req.mode == "audio" and req.embed_metadata:
+                if is_usb_job:
+                    from app.library_service import finalize_downloaded_audio_metadata
 
-                finalize_downloaded_wav_metadata(job_dir, [output_file], info if isinstance(info, dict) else None)
+                    finalize_downloaded_audio_metadata(
+                        job_dir,
+                        [output_file],
+                        info if isinstance(info, dict) else None,
+                        force_mp3_id3v23=(req.usb_car_safe or req.audio_format == "mp3"),
+                    )
+                elif req.audio_format == "wav":
+                    from app.library_service import finalize_downloaded_wav_metadata
+
+                    finalize_downloaded_wav_metadata(job_dir, [output_file], info if isinstance(info, dict) else None)
+
             is_persistent = False
             saved_path = None
 
-            if is_desktop_mode():
+            if is_usb_job:
+                _, moved_files = self._finalize_usb_files(
+                    req, job_dir, [output_file], info if isinstance(info, dict) else None
+                )
+                output_file = moved_files[0]
+                shutil.rmtree(job_dir, ignore_errors=True)
+                is_persistent = True
+                saved_path = str(output_file)
+            elif is_desktop_mode():
                 output_file = move_to_unique_destination(output_file, get_download_dir())
                 shutil.rmtree(job_dir, ignore_errors=True)
                 is_persistent = True
@@ -536,11 +660,12 @@ class JobManager:
                 or output_file.stem
             )
 
+            done_stage = "¡Grabado directo en USB!" if is_usb_job else ("¡Guardado en tu carpeta!" if is_persistent else "¡Descarga lista!")
             self._update_job(
                 job_id,
                 force_notify=True,
                 status="completed",
-                stage="¡Guardado en tu carpeta!" if is_persistent else "¡Descarga lista!",
+                stage=done_stage,
                 percent=100.0,
                 speed=None,
                 eta=0,
@@ -576,6 +701,12 @@ class JobManager:
                 eta=None,
                 error=translate_ytdlp_error(exc),
             )
+        finally:
+            if is_usb_job and usb_tmp_base is not None:
+                try:
+                    usb_tmp_base.rmdir()
+                except OSError:
+                    pass
 
     def cleanup_expired_jobs(self, ttl_seconds: int = FILE_TTL_SECONDS) -> int:
         """Delete expired job entries and temp folders without touching persistent user files."""

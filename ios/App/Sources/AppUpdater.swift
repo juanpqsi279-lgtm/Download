@@ -5,7 +5,7 @@ final class AppUpdater {
     static let githubRepo = "juanpqsi279-lgtm/Download"
 
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.7.3"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.8.0"
     }
 
     static func runtimeToolsJson() -> [String: Any] {
@@ -93,7 +93,7 @@ final class AppUpdater {
                 "asset_url": (ipaAsset?["browser_download_url"] as? String) ?? NSNull(),
                 "asset_size": ipaAsset?["size"] ?? NSNull(),
                 "message": isNewer
-                    ? "¡Nueva versión v\(latestTag) disponible en Releases (AltStore / SideStore)!"
+                    ? "¡Nueva versión v\(latestTag) disponible para instalar con SideStore!"
                     : "Tienes la versión más reciente (v\(current)).",
             ]
         }.resume()

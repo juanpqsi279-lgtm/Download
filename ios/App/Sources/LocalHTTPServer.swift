@@ -6,13 +6,19 @@ final class LocalHTTPServer {
     private let engine: DownloadManagerEngine
     private let library = MediaLibraryManager()
     private let onOpenShareSheet: (URL) -> Void
+    private let onOpenStoreInstall: (_ sideStoreUrl: String, _ altStoreUrl: String) -> String?
     private var listener: NWListener?
     private let queue = DispatchQueue(label: "com.juancorporation.exclaimdownload.http", qos: .userInitiated)
     private(set) var port: UInt16 = 0
 
-    init(engine: DownloadManagerEngine, onOpenShareSheet: @escaping (URL) -> Void) {
+    init(
+        engine: DownloadManagerEngine,
+        onOpenShareSheet: @escaping (URL) -> Void,
+        onOpenStoreInstall: @escaping (_ sideStoreUrl: String, _ altStoreUrl: String) -> String?
+    ) {
         self.engine = engine
         self.onOpenShareSheet = onOpenShareSheet
+        self.onOpenStoreInstall = onOpenStoreInstall
     }
 
     func start() throws -> UInt16 {
@@ -151,7 +157,7 @@ final class LocalHTTPServer {
                 "platform": "ios",
                 "desktop_mode": true,
                 "frozen": true,
-                "can_self_update": false,
+                "can_self_update": true,
                 "github_repo": AppUpdater.githubRepo,
                 "download_dir": "Archivos/!Download",
                 "settings": [
@@ -290,6 +296,38 @@ final class LocalHTTPServer {
 
         if method == "GET" && path == "/api/updates/check" {
             sendJson(conn, status: 200, dict: AppUpdater.checkAppUpdate())
+            return
+        }
+
+        if method == "POST" && path == "/api/updates/app" {
+            let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let assetUrl = (req["asset_url"] as? String) ?? ""
+            let assetName = (req["asset_name"] as? String) ?? ""
+            do {
+                let urls = try MediaParser.buildSideStoreInstallUrls(assetUrl: assetUrl, assetName: assetName)
+                let installer = onOpenStoreInstall(urls.sideStoreUrl, urls.altStoreUrl)
+                if installer == "sidestore" {
+                    sendJson(conn, status: 200, dict: [
+                        "started": true,
+                        "installer": "sidestore",
+                        "message": "Abriendo SideStore para descargar y firmar la actualización...",
+                    ])
+                } else if installer == "altstore" {
+                    sendJson(conn, status: 200, dict: [
+                        "started": true,
+                        "installer": "altstore",
+                        "message": "Abriendo AltStore para instalar la actualización...",
+                    ])
+                } else {
+                    sendJson(conn, status: 200, dict: [
+                        "started": false,
+                        "permission_required": true,
+                        "message": "No se detectó SideStore en este iPhone. Instala SideStore desde sidestore.io y añade la fuente automática de abajo para actualizar sin PC.",
+                    ])
+                }
+            } catch {
+                sendJson(conn, status: 400, dict: ["detail": error.localizedDescription])
+            }
             return
         }
 

@@ -60,6 +60,18 @@
           <span class="sidebar-label">Reproductor</span>
         </button>
 
+        <button type="button" class="sidebar-item" id="sidebarUsbBtn" data-view="usb" hidden>
+          <span class="sf-squircle sf-teal" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="7" y="7" width="10" height="14" rx="2.5" />
+              <path d="M9.5 7V3.5h5V7" />
+              <path d="M12 12v4" />
+            </svg>
+          </span>
+          <span class="sidebar-label">Grabar USB</span>
+          <span class="sidebar-count" id="sidebarUsbCount" hidden>0</span>
+        </button>
+
         <button type="button" class="sidebar-item" data-view="activity">
           <span class="sf-squircle sf-indigo" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
@@ -1172,6 +1184,205 @@
           </section>
         </section>
 
+        <!-- VIEW 2B: GRABAR USB -->
+        <section class="app-view" id="viewUsb" data-view-panel="usb" hidden>
+          <!-- Drive Header & Storage Card -->
+          <div class="apple-card usb-hero-card">
+            <div class="usb-hero-top">
+              <div>
+                <div class="usb-title-row">
+                  <h2 class="usb-heading">Grabar música directo a USB</h2>
+                  <span class="usb-fs-badge" id="usbFsBadge" hidden>FAT32</span>
+                </div>
+                <p class="usb-sub" id="usbSubtext">Descarga o transfiere canciones con metadatos y carátula reales directo a tu memoria sin ocupar espacio en tu PC.</p>
+              </div>
+              <div class="usb-head-actions">
+                <button type="button" class="apple-secondary-pill" id="usbRefreshDrivesBtn">Actualizar</button>
+                <button type="button" class="apple-secondary-pill" id="usbOpenFolderBtn" disabled>Abrir carpeta</button>
+                <button type="button" class="apple-secondary-pill usb-eject-btn" id="usbEjectBtn" disabled>Expulsar USB</button>
+              </div>
+            </div>
+
+            <div class="usb-drive-pills" id="usbDriveList"></div>
+
+            <div class="usb-storage-wrap" id="usbStorageWrap" hidden>
+              <div class="usb-storage-meta">
+                <span id="usbStorageLabel">0 GB libres</span>
+                <span id="usbStoragePercent">0% usado</span>
+              </div>
+              <div class="usb-storage-track">
+                <div class="usb-storage-fill" id="usbStorageFill" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="usb-empty-drive" id="usbEmptyState" hidden>
+              <strong>No se detectó ninguna memoria USB conectada</strong>
+              <p>Conecta una memoria USB formateada en FAT32, exFAT o NTFS y pulsa <b>Actualizar</b>. Todo lo que descargues o edites se escribirá directamente en la USB.</p>
+            </div>
+          </div>
+
+          <div class="usb-status-banner" id="usbStatusBanner" hidden></div>
+
+          <!-- Direct-to-USB Burner Card -->
+          <div class="apple-card usb-burner-card" id="usbBurnerCard" hidden>
+            <div class="usb-card-head">
+              <div>
+                <h3>Grabar desde enlace directo a esta USB</h3>
+                <p class="usb-dest-line">Destino activo: <code id="usbDestIndicator">Raíz de la USB</code></p>
+              </div>
+              <button type="button" class="apple-blue-pill" id="usbOpenCopyLibraryBtn">Copiar desde mi Biblioteca</button>
+            </div>
+
+            <form class="usb-url-form" id="usbAnalyzeForm">
+              <div class="composer-input-row usb-input-row">
+                <input
+                  type="url"
+                  id="usbUrlInput"
+                  class="composer-input"
+                  placeholder="Pega enlace de canción, álbum o playlist (YouTube, Spotify/YouTube Music, SoundCloud...)"
+                  autocomplete="off"
+                >
+                <button type="button" class="apple-secondary-pill" id="usbPasteBtn">Pegar</button>
+                <button type="submit" class="apple-blue-pill" id="usbAnalyzeBtn">Analizar</button>
+              </div>
+            </form>
+
+            <!-- USB Burn Options (always visible to configure presets) -->
+            <div class="usb-options-grid">
+              <div class="usb-option-block">
+                <span class="usb-option-label">Formato en USB</span>
+                <div class="usb-pills-row" id="usbFormatPills">
+                  <button type="button" class="usb-fmt-pill is-selected" data-usb-fmt="mp3">MP3</button>
+                  <button type="button" class="usb-fmt-pill" data-usb-fmt="m4a">M4A</button>
+                  <button type="button" class="usb-fmt-pill" data-usb-fmt="flac">FLAC</button>
+                  <button type="button" class="usb-fmt-pill" data-usb-fmt="opus">OPUS</button>
+                  <button type="button" class="usb-fmt-pill" data-usb-fmt="wav">WAV</button>
+                </div>
+              </div>
+              <div class="usb-option-block" id="usbBitrateBlock">
+                <span class="usb-option-label">Calidad / Bitrate</span>
+                <div class="usb-pills-row" id="usbBitratePills">
+                  <button type="button" class="usb-br-pill" data-usb-br="320">320k</button>
+                  <button type="button" class="usb-br-pill" data-usb-br="256">256k</button>
+                  <button type="button" class="usb-br-pill is-selected" data-usb-br="192">192k</button>
+                  <button type="button" class="usb-br-pill" data-usb-br="128">128k</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="usb-switches-row">
+              <label class="usb-switch-pill" title="Escribe artista, título, álbum, año y carátula reales dentro del archivo de audio">
+                <input type="checkbox" id="usbOptEmbedMeta" checked>
+                <span>Incrustar metadatos y carátula reales</span>
+              </label>
+              <label class="usb-switch-pill" title="Fuerza MP3 con ID3v2.3 + ID3v1 y nombres ASCII/FAT32 sin emojis ni caracteres especiales">
+                <input type="checkbox" id="usbOptCarSafe">
+                <span>Modo Autoestéreo / Bocina (FAT32 + ID3v2.3)</span>
+              </label>
+              <label class="usb-switch-pill" title="Agrega numeración secuencial 01 - , 02 - ... compatible con radios de coche">
+                <input type="checkbox" id="usbOptNumbering">
+                <span>Numerar pistas (01, 02...)</span>
+              </label>
+            </div>
+
+            <!-- Analyzed Link Preview -->
+            <div class="usb-analyzed-box" id="usbMediaPreview" hidden>
+              <div class="usb-analyzed-head">
+                <img id="usbMediaThumb" src="/static/icon.png" alt="">
+                <div class="usb-analyzed-info">
+                  <div class="usb-analyzed-badges">
+                    <span class="usb-badge-chip" id="usbMediaPlatform">WEB</span>
+                    <span class="usb-badge-chip" id="usbMediaDuration">0:00</span>
+                  </div>
+                  <strong id="usbMediaTitle">Título</strong>
+                  <span id="usbMediaUploader">Artista / Canal</span>
+                </div>
+                <button type="button" class="sheet-circle-btn" id="usbClearAnalyzedBtn" aria-label="Descartar enlace">✕</button>
+              </div>
+
+              <div class="usb-playlist-box" id="usbPlaylistPanel" hidden>
+                <div class="usb-playlist-bar">
+                  <span id="usbPlaylistSummary">Playlist detectada</span>
+                  <div class="usb-playlist-actions">
+                    <label class="usb-inline-check">
+                      <input type="checkbox" id="usbCreatePlFolder" checked>
+                      <span>Crear subcarpeta de playlist</span>
+                    </label>
+                    <button type="button" class="apple-text-btn" id="usbPlSelectAllBtn">Todas</button>
+                    <button type="button" class="apple-text-btn" id="usbPlSelectNoneBtn">Ninguna</button>
+                  </div>
+                </div>
+                <div class="usb-playlist-list" id="usbPlaylistList"></div>
+              </div>
+
+              <div class="usb-burn-cta-row">
+                <button type="button" class="apple-primary-cta usb-burn-cta" id="usbStartBurnBtn">Grabar directo en USB</button>
+              </div>
+            </div>
+
+            <!-- Live Burn Progress -->
+            <div class="usb-progress-box" id="usbProgressCard" hidden>
+              <div class="usb-progress-top">
+                <strong id="usbProgressTitle">Grabando en USB...</strong>
+                <span id="usbProgressPercent">0%</span>
+              </div>
+              <div class="usb-storage-track">
+                <div class="usb-storage-fill is-burning" id="usbProgressFill" style="width: 0%"></div>
+              </div>
+              <div class="usb-progress-foot">
+                <span id="usbProgressStage">Preparando...</span>
+                <button type="button" class="apple-secondary-pill" id="usbCancelBurnBtn">Cancelar</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- USB File & Music Manager Card -->
+          <div class="apple-card usb-browser-card" id="usbBrowserCard" hidden>
+            <div class="usb-browser-top">
+              <div class="usb-breadcrumbs" id="usbBreadcrumbs"></div>
+              <div class="usb-browser-controls">
+                <input type="search" id="usbSearchInput" class="apple-text-input usb-search-input" placeholder="Buscar en esta carpeta...">
+                <button type="button" class="apple-secondary-pill" id="usbNewFolderBtn">+ Nueva carpeta</button>
+                <select id="usbOrganizeSelect" class="apple-secondary-pill usb-org-select" aria-label="Organizar carpeta">
+                  <option value="">Organizar carpeta...</option>
+                  <option value="renumber">Numerar pistas (01, 02...)</option>
+                  <option value="by_artist">Agrupar por Artista</option>
+                  <option value="by_artist_album">Agrupar por Artista / Álbum</option>
+                  <option value="fat32_clean">Limpiar nombres para Autoestéreo (FAT32)</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Inline USB Audio Preview -->
+            <div class="usb-preview-bar" id="usbPreviewBar" hidden>
+              <button type="button" class="apple-blue-pill" id="usbPreviewPlayBtn">Pausar</button>
+              <div class="usb-preview-meta">
+                <strong id="usbPreviewTitle">Sin pista</strong>
+                <span id="usbPreviewSub">—</span>
+              </div>
+              <input type="range" id="usbPreviewSeek" min="0" max="100" value="0" aria-label="Progreso">
+              <span class="usb-preview-time" id="usbPreviewTime">0:00 / 0:00</span>
+              <button type="button" class="sheet-circle-btn" id="usbPreviewCloseBtn" aria-label="Detener vista previa">✕</button>
+              <audio id="usbPreviewAudio" preload="metadata"></audio>
+            </div>
+
+            <!-- Multi-select Batch Bar -->
+            <div class="usb-selection-bar" id="usbSelectionBar" hidden>
+              <label class="usb-inline-check">
+                <input type="checkbox" id="usbSelectAllCheck">
+                <span id="usbSelectedCountLabel">0 seleccionados</span>
+              </label>
+              <div class="usb-selection-actions">
+                <button type="button" class="apple-secondary-pill" id="usbBatchTagBtn">Etiquetar lote</button>
+                <button type="button" class="apple-secondary-pill" id="usbBatchMoveBtn">Mover</button>
+                <button type="button" class="apple-secondary-pill usb-danger-pill" id="usbBatchDeleteBtn">Eliminar</button>
+              </div>
+            </div>
+
+            <div class="usb-entries-list" id="usbEntriesList"></div>
+          </div>
+        </section>
+
         <!-- VIEW 3: MOTORES -->
         <section class="app-view" id="viewEngines" data-view-panel="engines" hidden>
           <div class="inset-section">
@@ -1190,7 +1401,7 @@
             <div class="settings-hero">
             <img src="/static/icon.png" alt="!Download" width="60" height="60">
             <h2>!Download</h2>
-            <p id="modalVersionSub">v1.7.3 · Juan Corporation</p>
+            <p id="modalVersionSub">v1.8.0 · Juan Corporation</p>
           </div>
 
           <div class="inset-section">
@@ -1201,7 +1412,7 @@
               <div class="inset-row">
                 <div class="inset-row-main">
                   <span class="inset-row-title">¿Qué hay de nuevo?</span>
-                  <span class="inset-row-sub">Historial completo de mejoras desde v1.0.0 hasta v1.7.3</span>
+                  <span class="inset-row-sub">Historial completo de mejoras desde v1.0.0 hasta v1.8.0</span>
                 </div>
                 <button type="button" class="apple-blue-pill" id="openWhatsNewBtn">Ver novedades</button>
               </div>
@@ -1769,7 +1980,7 @@
           <div>
             <div class="wn-head-title-row">
               <h3 id="whatsNewTitle">¿Qué hay de nuevo en !Download?</h3>
-              <span class="wn-badge-current" id="whatsNewCurrentPill">v1.7.3</span>
+              <span class="wn-badge-current" id="whatsNewCurrentPill">v1.8.0</span>
             </div>
             <p class="modal-sheet-sub">Historial de novedades desde v1.0.0 · Juan Corporation</p>
           </div>
@@ -1785,7 +1996,56 @@
     </div>
   </div>
 
+  <!-- USB Move Folder Modal -->
+  <div class="apple-modal-backdrop" id="usbMoveModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal modal-compact" role="dialog" aria-modal="true" aria-labelledby="usbMoveModalTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="usbMoveModalTitle">Mover a carpeta en USB</h3>
+          <p class="modal-sheet-sub" id="usbMoveModalSub">Selecciona la carpeta destino</p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeUsbMoveModalBtn" aria-label="Cerrar">✕</button>
+      </div>
+      <div class="inset-group usb-folder-picker-list" id="usbMoveFolderList"></div>
+      <div class="modal-sheet-foot">
+        <button type="button" class="apple-secondary-pill" id="cancelUsbMoveBtn">Cancelar</button>
+        <button type="button" class="apple-primary-cta compact-cta" id="confirmUsbMoveBtn">Mover aquí</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- USB Copy From Library Modal -->
+  <div class="apple-modal-backdrop" id="usbCopyLibraryModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal" role="dialog" aria-modal="true" aria-labelledby="usbCopyLibTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="usbCopyLibTitle">Copiar canciones de tu Biblioteca a la USB</h3>
+          <p class="modal-sheet-sub" id="usbCopyLibSub">Se copiarán conservando sus metadatos y carátulas incrustados</p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeUsbCopyLibBtn" aria-label="Cerrar">✕</button>
+      </div>
+      <input type="search" id="usbCopyLibSearch" class="apple-text-input" placeholder="Buscar por canción, artista o álbum...">
+      <div class="usb-copy-options-bar">
+        <label class="usb-inline-check">
+          <input type="checkbox" id="usbCopyLibCarSafe">
+          <span>Nombres seguros Autoestéreo (FAT32)</span>
+        </label>
+        <label class="usb-inline-check">
+          <input type="checkbox" id="usbCopyLibRenumber">
+          <span>Numerar pistas</span>
+        </label>
+        <button type="button" class="apple-text-btn" id="usbCopyLibSelectAllBtn">Todas</button>
+      </div>
+      <div class="inset-group usb-copy-lib-list" id="usbCopyLibList"></div>
+      <div class="modal-sheet-foot">
+        <button type="button" class="apple-secondary-pill" id="cancelUsbCopyLibBtn">Cancelar</button>
+        <button type="button" class="apple-primary-cta compact-cta" id="confirmUsbCopyLibBtn">Copiar a la USB</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/static/player.js" defer></script>
   <script src="/static/app.js" defer></script>
+  <script src="/static/usb.js" defer></script>
 </body>
 </html>

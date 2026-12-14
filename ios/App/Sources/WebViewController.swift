@@ -4,6 +4,9 @@ import UIKit
 import WebKit
 
 final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptMessageHandler {
+    private static let externalSchemes: Set<String> = [
+        "http", "https", "sidestore", "altstore", "apple-magnifier",
+    ]
     private let serverPort: UInt16
     private var webView: WKWebView!
     private var isDarkTheme: Bool = true
@@ -99,6 +102,30 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptM
         present(activity, animated: true)
     }
 
+    private func openExternalOrStoreURL(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              Self.externalSchemes.contains(scheme) else {
+            return
+        }
+        DispatchQueue.main.async {
+            var targetUrl = url
+            if scheme == "sidestore",
+               let ssProbe = URL(string: "sidestore://"),
+               !UIApplication.shared.canOpenURL(ssProbe),
+               let asProbe = URL(string: "altstore://"),
+               UIApplication.shared.canOpenURL(asProbe),
+               var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                comps.scheme = "altstore"
+                if let rewritten = comps.url {
+                    targetUrl = rewritten
+                }
+            }
+            UIApplication.shared.open(targetUrl)
+        }
+    }
+
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let body = message.body as? [String: Any],
               let action = body["action"] as? String else {
@@ -108,9 +135,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptM
             isDarkTheme = theme != "light"
             view.backgroundColor = isDarkTheme ? UIColor(red: 0.027, green: 0.035, blue: 0.055, alpha: 1) : UIColor(red: 0.929, green: 0.941, blue: 0.965, alpha: 1)
             setNeedsStatusBarAppearanceUpdate()
-        } else if action == "openExternalUrl", let raw = body["url"] as? String, let url = URL(string: raw),
-                  url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https" {
-            UIApplication.shared.open(url)
+        } else if action == "openExternalUrl", let raw = body["url"] as? String {
+            openExternalOrStoreURL(raw)
         } else if action == "updateNowPlaying" {
             var info: [String: Any] = [:]
             info[MPMediaItemPropertyTitle] = (body["title"] as? String) ?? "!Download"
@@ -140,8 +166,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKScriptM
         let host = url.host?.lowercased()
         if host == "127.0.0.1" || host == "localhost" {
             decisionHandler(.allow)
-        } else if url.scheme?.lowercased() == "http" || url.scheme?.lowercased() == "https" {
-            UIApplication.shared.open(url)
+        } else if let scheme = url.scheme?.lowercased(), Self.externalSchemes.contains(scheme) {
+            openExternalOrStoreURL(url.absoluteString)
             decisionHandler(.cancel)
         } else {
             decisionHandler(.allow)

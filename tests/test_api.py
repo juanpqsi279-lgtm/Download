@@ -828,7 +828,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     import subprocess
     import sys
 
-    assert APP_VERSION == "1.7.3"
+    assert APP_VERSION == "1.8.0"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -842,6 +842,8 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
         'id="whatsNewModal"',
         'id="openWhatsNewBtn"',
         'id="videoFitBtn"',
+        'id="viewUsb"',
+        'id="sidebarUsbBtn"',
     ):
         assert required_id in html_text, f"Missing {required_id} in index.html"
 
@@ -850,7 +852,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -864,7 +866,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     altstore_json = json.loads(altstore_text)
     assert "oto music" not in altstore_text.lower()
     assert "liquid glass" not in altstore_text.lower()
-    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
 
     out_json = tmp_path / "altstore.json"
     out_body = tmp_path / "body.md"
@@ -874,7 +876,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v1.7.3",
+            "v1.8.0",
             "--size",
             "123456",
             "--existing",
@@ -892,11 +894,11 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "1.7.3"
+    assert generated["apps"][0]["versions"][0]["version"] == "1.8.0"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "1.7.3" in out_title.read_text(encoding="utf-8")
-    assert "1.7.3" in out_body.read_text(encoding="utf-8")
+    assert "1.8.0" in out_title.read_text(encoding="utf-8")
+    assert "1.8.0" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
@@ -1115,6 +1117,410 @@ def test_download_options_embed_thumbnail_and_wav_finalize(tmp_path: Path, monke
     assert probed["has_cover"] is True
     cov = lib.extract_embedded_cover(wav_file)
     assert cov is not None and len(cov[0]) > 64
+
+
+def test_generate_altstore_source_includes_sidestore_fields() -> None:
+    from scripts.generate_altstore_source import build_altstore_source
+
+    manifest = build_altstore_source(
+        version="v1.8.0",
+        ipa_size=25_000_000,
+        release_notes="SideStore update test",
+        release_date="2026-12-01T12:00:00Z",
+    )
+
+    assert manifest["identifier"] == "com.juancorporation.exclaimdownload.source"
+    assert manifest["sourceURL"].endswith("/releases/latest/download/altstore-source.json")
+
+    app_entry = manifest["apps"][0]
+    assert app_entry["version"] == "1.8.0"
+    assert app_entry["size"] == 25_000_000
+    assert app_entry["versionDate"] == "2026-12-01T12:00:00Z"
+    assert app_entry["versionDescription"] == "SideStore update test"
+    assert app_entry["downloadURL"] == app_entry["versions"][0]["downloadURL"]
+    assert app_entry["downloadURL"].endswith("/releases/download/v1.8.0/Download-v1.8.0-ios.ipa")
+
+
+def _make_fake_usb_drive(usb_root: Path) -> dict[str, object]:
+    usb_root.mkdir(parents=True, exist_ok=True)
+    return {
+        "id": str(usb_root.resolve()).lower(),
+        "root_path": str(usb_root.resolve()),
+        "label": "MI_USB",
+        "display_name": "MI_USB (U:)",
+        "filesystem": "FAT32",
+        "total_bytes": 16 * 1024 * 1024 * 1024,
+        "free_bytes": 12 * 1024 * 1024 * 1024,
+        "used_bytes": 4 * 1024 * 1024 * 1024,
+        "used_percent": 25.0,
+        "writable": True,
+        "device": "U:",
+    }
+
+
+def _generate_test_audio(path: Path, codec_args: list[str] | None = None) -> None:
+    import subprocess
+    from app.config import resolve_binary
+
+    ffmpeg = resolve_binary("ffmpeg")
+    assert ffmpeg is not None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.35", *(codec_args or []), str(path)],
+        capture_output=True,
+        check=False,
+    )
+    assert proc.returncode == 0 and path.is_file(), proc.stderr
+
+
+def test_usb_security_and_non_desktop_guard(tmp_path: Path, monkeypatch) -> None:
+    from app import main as main_mod
+    from app import usb_service
+
+    usb_root = tmp_path / "usb_drive"
+    outside_dir = tmp_path / "pc_system"
+    outside_dir.mkdir()
+    outside_secret = outside_dir / "secret.mp3"
+    outside_secret.write_bytes(b"secret")
+
+    fake_drive = _make_fake_usb_drive(usb_root)
+    monkeypatch.setattr(usb_service, "list_usb_drives", lambda: [fake_drive])
+
+    with TestClient(app) as client:
+        # Non-desktop mode must deny all USB routes and USB downloads
+        monkeypatch.setattr(main_mod, "is_desktop_mode", lambda: False)
+        assert client.get("/api/usb/drives").status_code == 403
+        dl_resp = client.post(
+            "/api/downloads",
+            json={"url": "https://example.com/song", "mode": "audio", "usb_drive_root": str(usb_root)},
+        )
+        assert dl_resp.status_code == 403
+
+        # Desktop mode: allow inside USB, reject path traversal and USB root modification
+        monkeypatch.setattr(main_mod, "is_desktop_mode", lambda: True)
+        assert client.get("/api/usb/browse", params={"root": str(usb_root), "path": "../pc_system"}).status_code == 403
+        assert client.post(
+            "/api/usb/delete",
+            json={"root": str(usb_root), "paths": [str(outside_secret)]},
+        ).status_code == 403
+        assert client.post(
+            "/api/usb/delete",
+            json={"root": str(usb_root), "paths": [str(usb_root)]},
+        ).status_code == 403
+        assert client.post(
+            "/api/usb/rename",
+            json={"root": str(usb_root), "path": str(usb_root), "new_name": "hacked"},
+        ).status_code == 403
+        assert client.post(
+            "/api/usb/rename",
+            json={"root": str(usb_root), "path": str(outside_secret), "new_name": "pwn.mp3"},
+        ).status_code == 403
+
+
+def test_usb_crud_organize_and_copy_from_library(tmp_path: Path, monkeypatch) -> None:
+    from app import library_service as lib
+    from app import main as main_mod
+    from app import usb_service
+
+    usb_root = tmp_path / "usb_drive"
+    lib_dir = tmp_path / "pc_library"
+    lib_dir.mkdir()
+    fake_drive = _make_fake_usb_drive(usb_root)
+
+    monkeypatch.setattr(main_mod, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(main_mod, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setattr(usb_service, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "get_download_dir", lambda: lib_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+
+    _generate_test_audio(usb_root / "Cumbia 🔥 Song.mp3", ["-c:a", "libmp3lame", "-q:a", "6"])
+    _generate_test_audio(lib_dir / "Mi Cancion Local.mp3", ["-c:a", "libmp3lame", "-q:a", "6"])
+
+    with TestClient(app) as client:
+        drives_resp = client.get("/api/usb/drives")
+        assert drives_resp.status_code == 200
+        assert len(drives_resp.json()["drives"]) == 1
+
+        # Create folder
+        mk_resp = client.post(
+            "/api/usb/mkdir",
+            json={"root": str(usb_root), "parent_rel": "", "name": "Musica Fiesta 🎉", "car_safe": True},
+        )
+        assert mk_resp.status_code == 200
+        folder_rel = mk_resp.json()["folder"]["rel_path"]
+        assert folder_rel == "Musica Fiesta"
+
+        # Rename file omitting extension must preserve .mp3
+        ren_file = client.post(
+            "/api/usb/rename",
+            json={
+                "root": str(usb_root),
+                "path": str(usb_root / "Cumbia 🔥 Song.mp3"),
+                "new_name": "Cumbia Buena 🎶",
+                "car_safe": True,
+            },
+        )
+        assert ren_file.status_code == 200
+        renamed_path = ren_file.json()["path"]
+        assert renamed_path.endswith("Cumbia Buena.mp3")
+
+        # Move file into subfolder
+        mv_resp = client.post(
+            "/api/usb/move",
+            json={"root": str(usb_root), "paths": [renamed_path], "dest_rel": folder_rel},
+        )
+        assert mv_resp.status_code == 200 and mv_resp.json()["moved_count"] == 1
+
+        # Copy track from PC library into USB folder with numbering + car_safe
+        cp_resp = client.post(
+            "/api/usb/copy-from-library",
+            json={
+                "root": str(usb_root),
+                "dest_rel": folder_rel,
+                "source_paths": [str(lib_dir / "Mi Cancion Local.mp3")],
+                "car_safe": True,
+                "renumber": True,
+            },
+        )
+        assert cp_resp.status_code == 200 and cp_resp.json()["copied_count"] == 1
+
+        # Renumber folder
+        org_resp = client.post(
+            "/api/usb/organize",
+            json={"root": str(usb_root), "target_rel": folder_rel, "strategy": "renumber", "car_safe": True},
+        )
+        assert org_resp.status_code == 200 and org_resp.json()["affected"] == 2
+
+        browse_resp = client.get("/api/usb/browse", params={"root": str(usb_root), "path": folder_rel})
+        assert browse_resp.status_code == 200
+        filenames = [f["filename"] for f in browse_resp.json()["files"]]
+        assert filenames[0].startswith("01 - ") and filenames[1].startswith("02 - ")
+
+        # Embed artist metadata on one track then group by_artist
+        first_track = browse_resp.json()["files"][0]["path"]
+        client.post(
+            "/api/usb/metadata/apply",
+            json={"root": str(usb_root), "path": first_track, "artist": "Los Ángeles Azules", "album": "Éxitos"},
+        )
+        org_artist = client.post(
+            "/api/usb/organize",
+            json={"root": str(usb_root), "target_rel": folder_rel, "strategy": "by_artist", "car_safe": True},
+        )
+        assert org_artist.status_code == 200 and org_artist.json()["affected"] == 2
+        assert (usb_root / folder_rel / "Los Angeles Azules").is_dir()
+
+        # Rename folder & delete folder
+        ren_fld = client.post(
+            "/api/usb/rename",
+            json={"root": str(usb_root), "path": str(usb_root / folder_rel), "new_name": "Fiesta 2026"},
+        )
+        assert ren_fld.status_code == 200
+        fiesta_path = ren_fld.json()["path"]
+
+        del_resp = client.post("/api/usb/delete", json={"root": str(usb_root), "paths": [fiesta_path]})
+        assert del_resp.status_code == 200 and del_resp.json()["deleted_count"] == 1
+        assert not (usb_root / "Fiesta 2026").exists()
+
+
+def test_usb_real_embedded_metadata_and_cover(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    import json
+    import shutil
+    import subprocess
+    from app import library_service as lib
+    from app import main as main_mod
+    from app import usb_service
+    from app.config import resolve_binary
+
+    usb_root = tmp_path / "usb_drive"
+    fake_drive = _make_fake_usb_drive(usb_root)
+
+    monkeypatch.setattr(main_mod, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(main_mod, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setattr(usb_service, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "get_download_dir", lambda: tmp_path / "pc_dl")
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+
+    ffmpeg = resolve_binary("ffmpeg")
+    ffprobe = resolve_binary("ffprobe")
+    assert ffmpeg is not None and ffprobe is not None
+
+    cover_png = tmp_path / "cov.png"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=teal:s=64x64:d=0.1", "-frames:v", "1", str(cover_png)],
+        check=True,
+    )
+    cover_b64 = "data:image/png;base64," + base64.b64encode(cover_png.read_bytes()).decode("ascii")
+
+    specs = [
+        ("usb_track.mp3", ["-c:a", "libmp3lame", "-q:a", "6"]),
+        ("usb_track.flac", ["-c:a", "flac"]),
+        ("usb_track.wav", []),
+    ]
+
+    with TestClient(app) as client:
+        for fname, codec_args in specs:
+            fpath = usb_root / fname
+            _generate_test_audio(fpath, codec_args)
+
+            resp = client.post(
+                "/api/usb/metadata/apply",
+                json={
+                    "root": str(usb_root),
+                    "path": str(fpath),
+                    "title": "USB Real Title",
+                    "artist": "USB Artist",
+                    "album": "USB Album",
+                    "year": "2026",
+                    "genre": "Pop",
+                    "track": "3/10",
+                    "cover_base64": cover_b64,
+                },
+            )
+            assert resp.status_code == 200, resp.text
+            item = resp.json()["item"]
+            assert item["has_cover"] is True
+            assert item["title"] == "USB Real Title"
+            assert item["artist"] == "USB Artist"
+
+            # Verify zero PC sidecar covers exist and cover/tags live inside USB binary itself
+            assert not (tmp_path / "userdata" / "covers").exists()
+            lib._invalidate_caches_for(fpath.resolve())
+
+            cov_resp = client.get("/api/usb/cover", params={"root": str(usb_root), "path": str(fpath)})
+            assert cov_resp.status_code == 200 and len(cov_resp.content) > 64
+
+            embedded = lib.extract_embedded_cover_only(fpath.resolve())
+            assert embedded is not None and len(embedded[0]) > 64
+
+            probe_proc = subprocess.run(
+                [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(fpath)],
+                capture_output=True,
+                check=False,
+            )
+            assert probe_proc.returncode == 0
+            probe_data = json.loads(probe_proc.stdout.decode("utf-8"))
+            tags = {str(k).lower(): str(v) for k, v in (probe_data.get("format") or {}).get("tags", {}).items()}
+            assert tags.get("title") == "USB Real Title"
+            assert tags.get("artist") == "USB Artist"
+            assert tags.get("album") == "USB Album"
+            shutil.rmtree(tmp_path / "userdata", ignore_errors=True)
+
+
+def test_usb_direct_download_writes_only_to_usb(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import time
+    from app import jobs as jobs_mod
+    from app import library_service as lib
+    from app import main as main_mod
+    from app import usb_service
+    from app.config import resolve_binary
+
+    usb_root = tmp_path / "usb_drive"
+    pc_dl_dir = tmp_path / "pc_downloads"
+    pc_dl_dir.mkdir()
+    internal_dl_dir = tmp_path / "internal_tmp_downloads"
+    internal_dl_dir.mkdir()
+    fake_drive = _make_fake_usb_drive(usb_root)
+    (usb_root / "Musica").mkdir()
+
+    monkeypatch.setattr(main_mod, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(jobs_mod, "is_desktop_mode", lambda: True)
+    monkeypatch.setattr(jobs_mod, "DOWNLOADS_DIR", internal_dl_dir)
+    monkeypatch.setattr(jobs_mod, "get_download_dir", lambda: pc_dl_dir)
+    monkeypatch.setattr(lib, "get_download_dir", lambda: pc_dl_dir)
+    monkeypatch.setattr(usb_service, "list_usb_drives", lambda: [fake_drive])
+
+    ffmpeg = resolve_binary("ffmpeg")
+    assert ffmpeg is not None
+
+    class FakeUsbYoutubeDL:
+        def __init__(self, opts: dict) -> None:
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb) -> bool:
+            return False
+
+        def extract_info(self, url: str, download: bool = True):
+            outtmpl = Path(str(self.opts["outtmpl"]))
+            job_dir = outtmpl.parent
+            # Verify temp build happens inside USB hidden temp dir, NEVER PC downloads
+            assert str(usb_root.resolve()) in str(job_dir.resolve())
+            assert str(pc_dl_dir.resolve()) not in str(job_dir.resolve())
+
+            mp3_path = job_dir / "Mi Canción Épica 🔥.mp3"
+            thumb_path = job_dir / "Mi Canción Épica 🔥.png"
+            _generate_test_audio(mp3_path, ["-c:a", "libmp3lame", "-q:a", "6"])
+            subprocess.run(
+                [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=0.1", "-frames:v", "1", str(thumb_path)],
+                check=True,
+            )
+            return {
+                "title": "Mi Canción Épica 🔥",
+                "artist": "Artista Prueba",
+                "album": "Disco USB",
+                "upload_date": "20260715",
+            }
+
+    monkeypatch.setattr(jobs_mod, "YoutubeDL", FakeUsbYoutubeDL)
+
+    with TestClient(app) as client:
+        create_resp = client.post(
+            "/api/downloads",
+            json={
+                "url": "https://www.youtube.com/watch?v=usb_demo_1",
+                "mode": "audio",
+                "audio_format": "mp3",
+                "audio_bitrate": 320,
+                "embed_metadata": True,
+                "usb_drive_root": str(usb_root),
+                "usb_target_rel": "Musica",
+                "usb_car_safe": True,
+                "usb_numbering": True,
+            },
+        )
+        assert create_resp.status_code == 200, create_resp.text
+        job_id = create_resp.json()["job_id"]
+
+        final_job = None
+        for _ in range(80):
+            st_resp = client.get(f"/api/downloads/{job_id}")
+            assert st_resp.status_code == 200
+            final_job = st_resp.json()
+            if final_job["status"] in {"completed", "error", "cancelled"}:
+                break
+            time.sleep(0.05)
+
+        assert final_job is not None and final_job["status"] == "completed", final_job
+        saved_files = list((usb_root / "Musica").glob("*.mp3"))
+        assert len(saved_files) == 1
+        final_mp3 = saved_files[0]
+        assert final_mp3.name.startswith("01 - Mi Cancion Epica")
+        assert not (usb_root / usb_service.USB_TMP_DIRNAME).exists()
+
+        # Verify ZERO files were written to PC download folders
+        assert list(pc_dl_dir.iterdir()) == []
+        assert list(internal_dl_dir.iterdir()) == []
+
+        # Verify real embedded tags + cover exist inside final USB MP3
+        probed = lib.probe_media_tags_direct(final_mp3)
+        assert probed["title"] == "Mi Canción Épica 🔥"
+        assert probed["artist"] == "Artista Prueba"
+        assert probed["album"] == "Disco USB"
+        assert probed["year"] == "2026"
+        assert probed["has_cover"] is True
+        cov = lib.extract_embedded_cover_only(final_mp3.resolve())
+        assert cov is not None and len(cov[0]) > 64
+
 
 
 

@@ -89,6 +89,11 @@ class DownloadRequest(BaseModel):
     title_hint: str | None = Field(default=None, max_length=300)
     is_playlist: bool = False
     playlist_items: list[int] | None = Field(default=None, max_length=200)
+    usb_drive_root: str | None = Field(default=None, max_length=512)
+    usb_target_rel: str | None = Field(default=None, max_length=512)
+    usb_car_safe: bool = False
+    usb_numbering: bool = False
+    usb_create_playlist_folder: bool = True
 
 
 class JobStatusResponse(BaseModel):
@@ -175,3 +180,60 @@ class LyricsLookupRequest(BaseModel):
 class SubtitleGenerateRequest(BaseModel):
     path: str = Field(..., min_length=1, max_length=1024)
     language: str = Field(default="es", max_length=16)
+
+
+class UsbMkdirRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    parent_rel: str = Field(default="", max_length=512)
+    name: str = Field(..., min_length=1, max_length=120)
+    car_safe: bool = False
+
+
+class UsbRenameRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    path: str = Field(..., min_length=1, max_length=1024)
+    new_name: str = Field(..., min_length=1, max_length=200)
+    car_safe: bool = False
+
+
+class UsbDeleteRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    paths: list[str] = Field(..., min_length=1, max_length=300)
+
+
+class UsbMoveRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    paths: list[str] = Field(..., min_length=1, max_length=300)
+    dest_rel: str = Field(default="", max_length=512)
+
+
+class UsbOrganizeRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    target_rel: str = Field(default="", max_length=512)
+    strategy: Literal["renumber", "by_artist", "by_artist_album", "fat32_clean"]
+    car_safe: bool = False
+
+
+class UsbCopyLibraryRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    dest_rel: str = Field(default="", max_length=512)
+    source_paths: list[str] = Field(..., min_length=1, max_length=300)
+    car_safe: bool = False
+    renumber: bool = False
+
+
+class UsbMetadataApplyRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    path: str = Field(..., min_length=1, max_length=1024)
+    title: str | None = Field(default=None, max_length=300)
+    artist: str | None = Field(default=None, max_length=300)
+    album: str | None = Field(default=None, max_length=300)
+    year: str | None = Field(default=None, max_length=32)
+    genre: str | None = Field(default=None, max_length=120)
+    track: str | None = Field(default=None, max_length=32)
+    cover_url: str | None = Field(default=None, max_length=2048)
+    cover_base64: str | None = Field(default=None, max_length=8_000_000)
+
+
+class UsbEjectRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)

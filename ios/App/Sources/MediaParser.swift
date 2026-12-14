@@ -647,8 +647,38 @@ enum MediaParser {
         return 0
     }
 
+    private static let allowedGithubReleaseHosts: Set<String> = [
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+    ]
+
     static func pickIOSIpaAsset(_ assets: [[String: Any]]) -> [String: Any]? {
         let ipas = assets.filter { (($0["name"] as? String) ?? "").lowercased().hasSuffix(".ipa") }
         return ipas.first { (($0["name"] as? String) ?? "").lowercased().contains("ios") } ?? ipas.first
+    }
+
+    static func buildSideStoreInstallUrls(
+        assetUrl: String,
+        assetName: String
+    ) throws -> (sideStoreUrl: String, altStoreUrl: String, fallbackHttpsUrl: String) {
+        let cleanedUrl = assetUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: cleanedUrl),
+              comps.scheme?.lowercased() == "https",
+              let host = comps.host?.lowercased(),
+              allowedGithubReleaseHosts.contains(host) else {
+            throw MediaValidationError.message("La URL de actualización debe provenir de GitHub Releases.")
+        }
+        let cleanedName = assetName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard cleanedName.hasSuffix(".ipa") else {
+            throw MediaValidationError.message("El paquete de actualización para iOS debe ser un archivo .ipa.")
+        }
+        let unreserved = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        let encoded = cleanedUrl.addingPercentEncoding(withAllowedCharacters: unreserved) ?? cleanedUrl
+        return (
+            sideStoreUrl: "sidestore://install?url=\(encoded)",
+            altStoreUrl: "altstore://install?url=\(encoded)",
+            fallbackHttpsUrl: cleanedUrl
+        )
     }
 }
