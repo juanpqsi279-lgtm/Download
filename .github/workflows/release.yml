@@ -336,7 +336,7 @@ jobs:
 
   build-ios:
     if: ${{ !github.event.inputs.backfill_windows_tags }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
