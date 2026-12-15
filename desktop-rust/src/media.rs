@@ -275,7 +275,10 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
     } else {
         cmd.arg("--no-playlist");
     }
-    cmd.arg(&cleaned_url);
+    cmd.arg(&cleaned_url)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8:replace")
+        .stdin(std::process::Stdio::null());
     hide_tokio_console_if_windows(&mut cmd);
 
     let output = cmd

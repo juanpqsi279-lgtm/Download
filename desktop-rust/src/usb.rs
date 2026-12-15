@@ -165,7 +165,7 @@ pub fn list_usb_drives() -> Vec<UsbDriveInfo> {
         if let Some(rec) = build_drive_record(
             Path::new(&root_str),
             if label.is_empty() {
-                format!("USB ({letter}:)")
+                "USB".to_string()
             } else {
                 label
             },

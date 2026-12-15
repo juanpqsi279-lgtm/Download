@@ -6,7 +6,22 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, BufReader};
+
+pub(crate) async fn read_lossy_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+) -> std::io::Result<Option<String>> {
+    buf.clear();
+    let n = reader.read_until(b'\n', buf).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+    Ok(Some(String::from_utf8_lossy(buf).into_owned()))
+}
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -362,6 +377,9 @@ impl JobManager {
         }
 
         cmd.arg(&req.url)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8:replace")
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_tokio_console_if_windows(&mut cmd);
@@ -383,8 +401,9 @@ impl JobManager {
 
         let stderr_task = tokio::spawn(async move {
             if let Some(se) = stderr {
-                let mut reader = BufReader::new(se).lines();
-                while let Ok(Some(line)) = reader.next_line().await {
+                let mut reader = BufReader::new(se);
+                let mut buf = Vec::new();
+                while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf).await {
                     let trimmed = line.trim().to_string();
                     if !trimmed.is_empty() {
                         let mut g = err_buf_clone.lock().unwrap_or_else(|e| e.into_inner());
@@ -396,8 +415,9 @@ impl JobManager {
 
         let mut last_emit = Instant::now() - Duration::from_secs(1);
         if let Some(so) = stdout {
-            let mut reader = BufReader::new(so).lines();
-            while let Ok(Some(line)) = reader.next_line().await {
+            let mut reader = BufReader::new(so);
+            let mut buf = Vec::new();
+            while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf).await {
                 if cancel_flag.load(Ordering::SeqCst) {
                     let _ = child.kill().await;
                     break;

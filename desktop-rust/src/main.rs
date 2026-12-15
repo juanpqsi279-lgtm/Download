@@ -350,4 +350,20 @@ mod tests {
         // Must NOT bypass conversion by trusting image/jpeg on WebP bytes
         assert!(res.is_err());
     }
+
+    #[tokio::test]
+    async fn test_read_lossy_line_handles_cp1252_non_utf8_bytes() {
+        use crate::jobs::read_lossy_line;
+
+        let raw: &[u8] = b"[download] Downloading playlist: Lo m\xe1s escuchado y Me gusta 2026\r\n__EXCLAIM__100|200|NA|50|2|1|2|Canci\xf3n\r\n";
+        let mut reader = tokio::io::BufReader::new(raw);
+        let mut buf = Vec::new();
+
+        let line1 = read_lossy_line(&mut reader, &mut buf).await.unwrap();
+        assert!(line1.as_deref().unwrap().contains("Lo m"));
+        let line2 = read_lossy_line(&mut reader, &mut buf).await.unwrap();
+        assert!(line2.as_deref().unwrap().starts_with("__EXCLAIM__100|200|"));
+        let eof = read_lossy_line(&mut reader, &mut buf).await.unwrap();
+        assert!(eof.is_none());
+    }
 }
