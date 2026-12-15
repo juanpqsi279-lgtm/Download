@@ -1522,6 +1522,95 @@ def test_usb_direct_download_writes_only_to_usb(tmp_path: Path, monkeypatch) -> 
         assert cov is not None and len(cov[0]) > 64
 
 
+def test_mutagen_fast_probe_and_real_embedded_metadata(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import subprocess
+    from app import library_service as lib
+    from app.config import resolve_binary
+
+    ffmpeg = resolve_binary("ffmpeg")
+    ffprobe = resolve_binary("ffprobe")
+    assert ffmpeg is not None and ffprobe is not None
+
+    cover_jpg = tmp_path / "fast_cover.jpg"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=purple:s=64x64:d=0.1", "-frames:v", "1", str(cover_jpg)],
+        check=True,
+    )
+    cover_bytes = cover_jpg.read_bytes()
+
+    work_dir = tmp_path / "fast_tracks"
+    work_dir.mkdir()
+    specs = [
+        ("fast.mp3", ["-c:a", "libmp3lame", "-q:a", "6"]),
+        ("fast.m4a", ["-c:a", "aac", "-b:a", "128k"]),
+        ("fast.flac", ["-c:a", "flac"]),
+        ("fast.opus", ["-c:a", "libopus", "-b:a", "96k"]),
+        ("fast.wav", []),
+    ]
+    paths: list[Path] = []
+    for fname, args in specs:
+        fpath = work_dir / fname
+        _generate_test_audio(fpath, args)
+        paths.append(fpath)
+
+    # Disable ffmpeg/ffprobe resolution to prove in-memory mutagen/WAV engine needs zero subprocesses
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "get_download_dir", lambda: work_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+    monkeypatch.setattr(lib, "resolve_binary", lambda _name: None)
+
+    for fpath in paths:
+        item = lib.apply_audio_metadata(
+            fpath,
+            title="Turbo Tag",
+            artist="Mutagen Artist",
+            album="Fast Album",
+            year="2026",
+            genre="Electronic",
+            track="4/10",
+            cover_base64="data:image/jpeg;base64," + __import__("base64").b64encode(cover_bytes).decode("ascii"),
+        )
+        assert item["title"] == "Turbo Tag", fpath.name
+        assert item["artist"] == "Mutagen Artist", fpath.name
+        assert item["album"] == "Fast Album", fpath.name
+        assert item["year"] == "2026", fpath.name
+        assert item["genre"] == "Electronic", fpath.name
+        assert item["track"] == "4/10", fpath.name
+        assert item["has_cover"] is True, fpath.name
+        cov = lib.extract_embedded_cover_only(fpath.resolve())
+        assert cov is not None and len(cov[0]) > 64, fpath.name
+
+    # Re-verify externally with real ffprobe so every external player sees all embedded tags & pictures
+    for fpath in paths:
+        probe_proc = subprocess.run(
+            [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(fpath)],
+            capture_output=True,
+            check=False,
+        )
+        assert probe_proc.returncode == 0
+        probe = json.loads(probe_proc.stdout.decode("utf-8"))
+        tags: dict[str, str] = {}
+        for s in probe.get("streams") or []:
+            if s.get("codec_type") == "audio":
+                for k, v in (s.get("tags") or {}).items():
+                    tags[str(k).lower()] = str(v)
+        for k, v in (probe.get("format") or {}).get("tags", {}).items():
+            tags[str(k).lower()] = str(v)
+        assert tags.get("title") == "Turbo Tag", fpath.name
+        assert tags.get("artist") == "Mutagen Artist", fpath.name
+        assert tags.get("album") == "Fast Album", fpath.name
+        if fpath.suffix.lower() != ".wav":
+            has_pic = any(
+                (s.get("disposition") or {}).get("attached_pic") == 1 or s.get("codec_type") == "video"
+                for s in (probe.get("streams") or [])
+            )
+            assert has_pic, f"Missing embedded pic stream for {fpath.name}"
+
+
+
 
 
 

@@ -352,6 +352,381 @@ def save_uploaded_media(filename: str, content: bytes) -> dict[str, Any]:
     return _build_media_item(target.resolve(), source="imported", folder_path="Importados", folder_group="Importados")
 
 
+def _parse_track_tuple(raw: str) -> list[tuple[int, int]] | None:
+    cleaned = (raw or "").strip()
+    if not cleaned:
+        return None
+    parts = cleaned.split("/", 1)
+    try:
+        num = int(parts[0].strip())
+    except ValueError:
+        return None
+    total = 0
+    if len(parts) > 1:
+        try:
+            total = int(parts[1].strip())
+        except ValueError:
+            total = 0
+    return [(max(0, num), max(0, total))]
+
+
+def _probe_tags_mutagen(path: Path) -> dict[str, Any] | None:
+    """Fast in-memory tag and artwork probe via mutagen (no subprocess)."""
+    if path.suffix.lower() not in AUDIO_EXTS:
+        return None
+    try:
+        import mutagen
+        from mutagen.flac import Picture
+        from mutagen.id3 import ID3
+        from mutagen.mp4 import MP4
+
+        mf = mutagen.File(str(path))
+    except Exception:
+        return None
+    if mf is None:
+        return None
+
+    ext = path.suffix.lower()
+    codec_map = {
+        ".mp3": "MP3",
+        ".m4a": "AAC",
+        ".aac": "AAC",
+        ".flac": "FLAC",
+        ".opus": "OPUS",
+        ".ogg": "VORBIS",
+        ".wav": "PCM_S16LE",
+    }
+
+    result: dict[str, Any] = {
+        "duration": None,
+        "title": None,
+        "artist": None,
+        "album": None,
+        "year": None,
+        "genre": None,
+        "track": None,
+        "bitrate": None,
+        "codec": codec_map.get(ext),
+        "has_cover": False,
+    }
+
+    info = getattr(mf, "info", None)
+    if info is not None:
+        length = getattr(info, "length", None)
+        if isinstance(length, (int, float)) and length > 0:
+            result["duration"] = float(length)
+        bitrate = getattr(info, "bitrate", None)
+        if isinstance(bitrate, (int, float)) and bitrate > 0:
+            result["bitrate"] = max(1, int(round(float(bitrate) / 1000.0)))
+
+    tags = getattr(mf, "tags", None)
+    if isinstance(mf, MP4) and tags is not None:
+        def _mp4_first(key: str) -> str | None:
+            vals = tags.get(key)
+            if vals:
+                s = str(vals[0]).strip()
+                return s or None
+            return None
+
+        result["title"] = _mp4_first("\xa9nam")
+        result["artist"] = _mp4_first("\xa9ART") or _mp4_first("aART")
+        result["album"] = _mp4_first("\xa9alb")
+        raw_date = _mp4_first("\xa9day") or ""
+        if raw_date:
+            ym = re.search(r"\d{4}", raw_date)
+            result["year"] = ym.group(0) if ym else raw_date[:16]
+        result["genre"] = _mp4_first("\xa9gen")
+        trkn = tags.get("trkn")
+        if trkn and isinstance(trkn[0], tuple):
+            num, tot = trkn[0][0], trkn[0][1]
+            if num:
+                result["track"] = f"{num}/{tot}" if tot else str(num)
+        result["has_cover"] = bool(tags.get("covr"))
+        return result
+
+    if isinstance(tags, ID3):
+        def _id3_text(*keys: str) -> str | None:
+            for key in keys:
+                frame = tags.get(key)
+                if frame is not None:
+                    text = getattr(frame, "text", None)
+                    val = str(text[0] if text else frame).strip()
+                    if val:
+                        return val
+            return None
+
+        result["title"] = _id3_text("TIT2")
+        result["artist"] = _id3_text("TPE1", "TPE2")
+        result["album"] = _id3_text("TALB")
+        raw_date = _id3_text("TDRC", "TYER") or ""
+        if raw_date:
+            ym = re.search(r"\d{4}", raw_date)
+            result["year"] = ym.group(0) if ym else raw_date[:16]
+        result["genre"] = _id3_text("TCON")
+        result["track"] = _id3_text("TRCK")
+        result["has_cover"] = any(str(k).startswith("APIC") for k in tags.keys())
+        return result
+
+    if ext == ".wav" and tags is None:
+        # WAV files without an 'id3 ' chunk may still carry RIFF INFO metadata read by ffprobe
+        return None
+
+    if tags is not None:
+        lower_tags: dict[str, list[str]] = {}
+        try:
+            for k, v in tags.items():
+                vals = [str(item).strip() for item in (v if isinstance(v, list) else [v]) if str(item).strip()]
+                if vals:
+                    lower_tags[str(k).lower()] = vals
+        except Exception:
+            return None
+
+        def _v_first(*keys: str) -> str | None:
+            for key in keys:
+                vals = lower_tags.get(key)
+                if vals:
+                    return vals[0]
+            return None
+
+        result["title"] = _v_first("title")
+        result["artist"] = _v_first("artist", "album_artist", "albumartist")
+        result["album"] = _v_first("album")
+        raw_date = _v_first("date", "year") or ""
+        if raw_date:
+            ym = re.search(r"\d{4}", raw_date)
+            result["year"] = ym.group(0) if ym else raw_date[:16]
+        result["genre"] = _v_first("genre")
+        result["track"] = _v_first("tracknumber", "track")
+
+        if getattr(mf, "pictures", None):
+            result["has_cover"] = True
+        else:
+            for b64_pic in lower_tags.get("metadata_block_picture", []):
+                try:
+                    pic = Picture(base64.b64decode(b64_pic))
+                    if len(pic.data) > 32:
+                        result["has_cover"] = True
+                        break
+                except Exception:
+                    continue
+        return result
+
+    return result
+
+
+def _extract_cover_mutagen(resolved: Path) -> tuple[bytes, str] | None:
+    """Extract embedded cover art directly in-memory using mutagen."""
+    if resolved.suffix.lower() not in AUDIO_EXTS:
+        return None
+    try:
+        import mutagen
+        from mutagen.flac import Picture
+        from mutagen.id3 import ID3
+        from mutagen.mp4 import MP4, MP4Cover
+
+        mf = mutagen.File(str(resolved))
+    except Exception:
+        return None
+    if mf is None:
+        return None
+
+    tags = getattr(mf, "tags", None)
+    if isinstance(mf, MP4) and tags is not None:
+        covr = tags.get("covr")
+        if covr:
+            raw = bytes(covr[0])
+            if len(raw) > 32:
+                fmt = getattr(covr[0], "imageformat", None)
+                mime = "image/png" if fmt == MP4Cover.FORMAT_PNG else _detect_image_mime(raw)
+                return (raw, mime)
+        return None
+
+    if isinstance(tags, ID3):
+        for k, frame in tags.items():
+            if str(k).startswith("APIC") and getattr(frame, "data", None) and len(frame.data) > 32:
+                mime = (getattr(frame, "mime", "") or _detect_image_mime(frame.data)).strip().lower()
+                return (bytes(frame.data), mime)
+        return None
+
+    pics = getattr(mf, "pictures", None)
+    if pics:
+        pic = pics[0]
+        if getattr(pic, "data", None) and len(pic.data) > 32:
+            return (bytes(pic.data), (pic.mime or _detect_image_mime(pic.data)).strip().lower())
+
+    if tags is not None:
+        for b64_pic in tags.get("metadata_block_picture", []):
+            try:
+                pic = Picture(base64.b64decode(b64_pic))
+                if len(pic.data) > 32:
+                    return (bytes(pic.data), (pic.mime or _detect_image_mime(pic.data)).strip().lower())
+            except Exception:
+                continue
+    return None
+
+
+def _apply_metadata_mutagen(
+    resolved: Path,
+    *,
+    title: str | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    year: str | None = None,
+    genre: str | None = None,
+    track: str | None = None,
+    cover_bytes: bytes | None = None,
+    cover_mime: str | None = None,
+) -> bool:
+    """Write real embedded tags and cover art directly in-memory via mutagen for speed."""
+    ext = resolved.suffix.lower()
+    if ext not in {".mp3", ".m4a", ".flac", ".opus", ".ogg"}:
+        return False
+
+    try:
+        import mutagen
+        from mutagen.flac import FLAC, Picture
+        from mutagen.id3 import APIC, ID3, TALB, TCON, TDRC, TIT2, TPE1, TPE2, TRCK, TYER
+        from mutagen.mp4 import MP4, MP4Cover
+    except Exception:
+        return False
+
+    prepared_cov_bytes = cover_bytes
+    prepared_cov_mime = (cover_mime or "").strip().lower()
+    if prepared_cov_bytes is not None and len(prepared_cov_bytes) > 32:
+        if not prepared_cov_mime:
+            prepared_cov_mime = _detect_image_mime(prepared_cov_bytes)
+        if prepared_cov_mime not in {"image/jpeg", "image/png"}:
+            converted = _convert_image_to_jpeg(prepared_cov_bytes)
+            if not converted:
+                return False
+            prepared_cov_bytes = converted
+            prepared_cov_mime = "image/jpeg"
+
+    try:
+        if ext == ".mp3":
+            try:
+                id3 = ID3(str(resolved))
+            except Exception:
+                id3 = ID3()
+
+            def _set_id3(frame_cls: Any, frame_id: str, val: str | None) -> None:
+                if val is None:
+                    return
+                id3.delall(frame_id)
+                cleaned = val.strip()
+                if cleaned:
+                    id3.add(frame_cls(encoding=3, text=[cleaned]))
+
+            _set_id3(TIT2, "TIT2", title)
+            _set_id3(TPE1, "TPE1", artist)
+            _set_id3(TPE2, "TPE2", artist)
+            _set_id3(TALB, "TALB", album)
+            if year is not None:
+                id3.delall("TDRC")
+                id3.delall("TYER")
+                cleaned_yr = year.strip()
+                if cleaned_yr:
+                    ym = re.search(r"\d{4}", cleaned_yr)
+                    yr_str = ym.group(0) if ym else cleaned_yr[:16]
+                    id3.add(TDRC(encoding=3, text=[yr_str]))
+                    id3.add(TYER(encoding=3, text=[yr_str]))
+            _set_id3(TCON, "TCON", genre)
+            _set_id3(TRCK, "TRCK", track)
+
+            if prepared_cov_bytes is not None:
+                id3.delall("APIC")
+                id3.add(
+                    APIC(
+                        encoding=3,
+                        mime=prepared_cov_mime or "image/jpeg",
+                        type=3,
+                        desc="Cover (front)",
+                        data=prepared_cov_bytes,
+                    )
+                )
+            id3.save(str(resolved), v2_version=3, v1=2)
+            return True
+
+        if ext == ".m4a":
+            mp4 = MP4(str(resolved))
+            if mp4.tags is None:
+                mp4.add_tags()
+
+            def _set_mp4(key: str, val: str | None) -> None:
+                if val is None:
+                    return
+                cleaned = val.strip()
+                if cleaned:
+                    mp4.tags[key] = [cleaned]
+                else:
+                    mp4.tags.pop(key, None)
+
+            _set_mp4("\xa9nam", title)
+            _set_mp4("\xa9ART", artist)
+            _set_mp4("aART", artist)
+            _set_mp4("\xa9alb", album)
+            _set_mp4("\xa9day", year)
+            _set_mp4("\xa9gen", genre)
+            if track is not None:
+                parsed_trkn = _parse_track_tuple(track)
+                if parsed_trkn:
+                    mp4.tags["trkn"] = parsed_trkn
+                else:
+                    mp4.tags.pop("trkn", None)
+            if prepared_cov_bytes is not None:
+                img_fmt = (
+                    MP4Cover.FORMAT_PNG
+                    if prepared_cov_mime == "image/png"
+                    else MP4Cover.FORMAT_JPEG
+                )
+                mp4.tags["covr"] = [MP4Cover(prepared_cov_bytes, imageformat=img_fmt)]
+            mp4.save()
+            return True
+
+        if ext in {".flac", ".opus", ".ogg"}:
+            mf = FLAC(str(resolved)) if ext == ".flac" else mutagen.File(str(resolved))
+            if mf is None:
+                return False
+            if mf.tags is None:
+                mf.add_tags()
+
+            def _set_vorbis(key: str, val: str | None) -> None:
+                if val is None:
+                    return
+                cleaned = val.strip()
+                if cleaned:
+                    mf.tags[key] = [cleaned]
+                else:
+                    mf.tags.pop(key, None)
+
+            _set_vorbis("TITLE", title)
+            _set_vorbis("ARTIST", artist)
+            _set_vorbis("ALBUM_ARTIST", artist)
+            _set_vorbis("ALBUM", album)
+            _set_vorbis("DATE", year)
+            _set_vorbis("GENRE", genre)
+            _set_vorbis("TRACKNUMBER", track)
+
+            if prepared_cov_bytes is not None:
+                pic = Picture()
+                pic.type = 3
+                pic.mime = prepared_cov_mime or "image/jpeg"
+                pic.desc = "Cover (front)"
+                pic.data = prepared_cov_bytes
+                if ext == ".flac":
+                    mf.clear_pictures()
+                    mf.add_picture(pic)
+                else:
+                    mf.tags["METADATA_BLOCK_PICTURE"] = [
+                        base64.b64encode(pic.write()).decode("ascii")
+                    ]
+            mf.save()
+            return True
+    except Exception:
+        return False
+    return False
+
+
 def is_allowed_media_path(target: Path) -> bool:
     """Allow local streaming/tagging for download dir, device media dirs, extra folders, or registered tracks."""
     try:
@@ -425,6 +800,20 @@ def _probe_media_tags(path: Path, st_mtime_ns: int, st_size: int) -> dict[str, A
         cached = _probe_cache.get(cache_key)
     if cached is not None:
         return dict(cached)
+
+    fast_result = _probe_tags_mutagen(path)
+    if fast_result is not None:
+        if not fast_result.get("has_cover") and path.suffix.lower() == ".wav":
+            try:
+                if _extract_existing_wav_apic(path.read_bytes()) is not None:
+                    fast_result["has_cover"] = True
+            except OSError:
+                pass
+        with _state_lock:
+            if len(_probe_cache) > 1500:
+                _probe_cache.clear()
+            _probe_cache[cache_key] = dict(fast_result)
+        return fast_result
 
     result: dict[str, Any] = {
         "duration": None,
@@ -662,9 +1051,15 @@ def extract_embedded_cover(path: Path) -> tuple[bytes, str] | None:
         if cache_key in _cover_cache and _cover_cache[cache_key] is not None:
             return _cover_cache[cache_key]
 
+    cover_result: tuple[bytes, str] | None = _extract_cover_mutagen(resolved)
+    if cover_result is None and resolved.suffix.lower() == ".wav":
+        try:
+            cover_result = _extract_existing_wav_apic(resolved.read_bytes())
+        except OSError:
+            cover_result = None
+
     ffmpeg = resolve_binary("ffmpeg")
-    cover_result: tuple[bytes, str] | None = None
-    if ffmpeg:
+    if cover_result is None and ffmpeg:
         is_video = resolved.suffix.lower() in VIDEO_EXTS
         candidates_cmds: list[list[str]] = []
         if is_video:
@@ -1142,6 +1537,9 @@ def extract_embedded_cover_only(resolved: Path) -> tuple[bytes, str] | None:
     """Extract cover art stored strictly inside the media file binary (no sidecar files)."""
     if not resolved.is_file():
         return None
+    fast_cover = _extract_cover_mutagen(resolved)
+    if fast_cover is not None:
+        return fast_cover
     ext = resolved.suffix.lower()
     if ext == ".wav":
         try:
@@ -1472,10 +1870,6 @@ def _apply_audio_metadata_core(
     if ext not in AUDIO_EXTS:
         raise ValueError("Solo se pueden editar metadatos en archivos de audio (.mp3, .m4a, .flac, .opus, .ogg, .wav).")
 
-    ffmpeg = resolve_binary("ffmpeg")
-    if not ffmpeg:
-        raise RuntimeError("FFmpeg no está disponible para guardar metadatos.")
-
     stat = resolved.stat()
     existing_tags = probe_media_tags_direct(resolved, stat_mtime_ns=stat.st_mtime_ns, stat_size=stat.st_size)
 
@@ -1519,6 +1913,52 @@ def _apply_audio_metadata_core(
                     cover_mime = _detect_image_mime(cover_bytes, sidecar.suffix)
                     cover_file = tmp_dir / f"migrated{sidecar.suffix.lower()}"
                     cover_file.write_bytes(cover_bytes)
+
+        wrote_fast = _apply_metadata_mutagen(
+            resolved,
+            title=title,
+            artist=artist,
+            album=album,
+            year=year,
+            genre=genre,
+            track=track,
+            cover_bytes=cover_bytes,
+            cover_mime=cover_mime,
+        )
+        if not wrote_fast and ext == ".wav":
+            if cover_bytes is None:
+                raw_orig = resolved.read_bytes()
+                existing_apic = _extract_existing_wav_apic(raw_orig)
+                if existing_apic is not None:
+                    cover_bytes, cover_mime = existing_apic
+            embed_id3v2_into_wav(
+                resolved,
+                title=merged_title,
+                artist=merged_artist,
+                album=merged_album,
+                year=merged_year,
+                genre=merged_genre,
+                track=merged_track,
+                cover_bytes=cover_bytes,
+                cover_mime=cover_mime,
+            )
+            wrote_fast = True
+
+        if wrote_fast:
+            if delete_sidecar and cover_bytes is not None:
+                _delete_sidecar_cover(resolved)
+            _invalidate_caches_for(resolved)
+            _flush_disk_cache()
+            return _build_media_item(
+                resolved,
+                source=source,
+                folder_path=resolved.parent.name,
+                folder_group=resolved.parent.name,
+            )
+
+        ffmpeg = resolve_binary("ffmpeg")
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg no está disponible para guardar metadatos.")
 
         if ext in {".opus", ".ogg"}:
             if cover_bytes is None:

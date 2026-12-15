@@ -10,6 +10,7 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "yt-dlp[default]",
     "httpx>=0.28.0",
+    "mutagen>=1.47.0",
     "pywebview>=5.3",
 ]
 

@@ -768,7 +768,7 @@
     els.usbCopyLibraryModal.hidden = false;
 
     try {
-      const resp = await fetch("/api/library?scope=all");
+      const resp = await fetch("/api/library/files?scope=all");
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || "No se pudo cargar la biblioteca.");
       const allItems = Array.isArray(data.items) ? data.items : [];
@@ -1180,7 +1180,7 @@
   els.usbStartBurnBtn.addEventListener("click", startUsbBurn);
   els.usbCancelBurnBtn.addEventListener("click", () => {
     if (!usbState.activeJobId) return;
-    fetch(`/api/downloads/${usbState.activeJobId}`, { method: "DELETE" }).catch(() => {});
+    fetch(`/api/downloads/${usbState.activeJobId}/cancel`, { method: "POST" }).catch(() => {});
   });
 
   els.usbSearchInput.addEventListener("input", () => {
