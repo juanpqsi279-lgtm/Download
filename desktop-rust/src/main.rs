@@ -283,4 +283,71 @@ mod tests {
         assert_eq!(usb_resp.status(), axum::http::StatusCode::FORBIDDEN);
         let _: PathBuf = PathBuf::from(".");
     }
+
+    #[test]
+    fn test_should_extract_playlist_rules() {
+        use crate::media::should_extract_playlist;
+
+        assert!(should_extract_playlist("https://www.youtube.com/watch?v=abc123&list=PLxyz987", "auto"));
+        assert!(!should_extract_playlist("https://www.youtube.com/watch?v=abc123&list=RDxyz987", "auto"));
+        assert!(!should_extract_playlist("https://www.youtube.com/watch?v=abc123&list=rdxyz987", "auto"));
+        assert!(should_extract_playlist("https://www.youtube.com/playlist?list=PLxyz987", "auto"));
+        assert!(should_extract_playlist("https://soundcloud.com/artist/sets/summer", "auto"));
+        assert!(should_extract_playlist("https://artist.bandcamp.com/album/demo", "auto"));
+        assert!(!should_extract_playlist("https://www.youtube.com/watch?v=abc123", "auto"));
+
+        assert!(should_extract_playlist("https://www.youtube.com/watch?v=abc123&list=RDxyz987", "playlist"));
+        assert!(!should_extract_playlist("https://www.youtube.com/watch?v=abc123&list=PLxyz987", "single"));
+    }
+
+    #[test]
+    fn test_download_request_deserializes_null_defaults() {
+        use crate::jobs::DownloadRequest;
+
+        let raw = serde_json::json!({
+            "url": "https://www.youtube.com/playlist?list=PLxyz",
+            "mode": "audio",
+            "height": null,
+            "container": null,
+            "audio_format": null,
+            "audio_bitrate": null,
+            "embed_metadata": null,
+            "title_hint": null,
+            "is_playlist": true,
+            "playlist_items": null,
+            "usb_drive_root": null,
+            "usb_target_rel": null,
+            "usb_car_safe": null,
+            "usb_numbering": null,
+            "usb_create_playlist_folder": null
+        });
+        let req: DownloadRequest = serde_json::from_value(raw).unwrap();
+        assert_eq!(req.container, "mp4");
+        assert_eq!(req.audio_format, "mp3");
+        assert_eq!(req.audio_bitrate, 192);
+        assert!(req.embed_metadata);
+        assert!(req.is_playlist);
+        assert!(!req.usb_car_safe);
+        assert!(!req.usb_numbering);
+        assert!(req.usb_create_playlist_folder);
+    }
+
+    #[test]
+    fn test_ensure_jpeg_or_png_checks_magic_bytes_not_mime() {
+        use crate::metadata::ensure_jpeg_or_png;
+        use lofty::picture::MimeType;
+
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake".to_vec();
+        let (_, mime_p) = ensure_jpeg_or_png(png_bytes, "image/jpeg").unwrap();
+        assert_eq!(mime_p, MimeType::Png);
+
+        let jpg_bytes = b"\xff\xd8\xff\xe0fake".to_vec();
+        let (_, mime_j) = ensure_jpeg_or_png(jpg_bytes, "").unwrap();
+        assert_eq!(mime_j, MimeType::Jpeg);
+
+        let bogus_webp = b"RIFF\x10\x00\x00\x00WEBPfake".to_vec();
+        let res = ensure_jpeg_or_png(bogus_webp, "image/jpeg");
+        // Must NOT bypass conversion by trusting image/jpeg on WebP bytes
+        assert!(res.is_err());
+    }
 }

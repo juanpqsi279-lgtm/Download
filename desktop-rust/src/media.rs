@@ -151,22 +151,26 @@ pub fn url_has_video_and_list(url: &str) -> bool {
 }
 
 pub fn should_extract_playlist(url: &str, playlist_mode: &str) -> bool {
-    match playlist_mode {
+    match playlist_mode.trim().to_ascii_lowercase().as_str() {
         "playlist" => true,
         "single" => false,
         _ => {
-            if url_has_video_and_list(url) {
+            let Ok(parsed) = Url::parse(url.trim()) else {
                 return false;
+            };
+            let list_id = parsed
+                .query_pairs()
+                .find(|(k, _)| k == "list")
+                .map(|(_, v)| v.into_owned())
+                .unwrap_or_default();
+            if url_has_video_and_list(url) {
+                return !list_id.trim().to_ascii_uppercase().starts_with("RD");
             }
-            if let Ok(parsed) = Url::parse(url) {
-                let path = parsed.path().to_ascii_lowercase();
-                let has_list = parsed.query_pairs().any(|(k, _)| k == "list");
-                return has_list
-                    || path.contains("/playlist")
-                    || path.contains("/sets/")
-                    || path.contains("/album/");
-            }
-            false
+            let path = parsed.path().to_ascii_lowercase();
+            !list_id.trim().is_empty()
+                || path.contains("/playlist")
+                || path.contains("/sets/")
+                || path.contains("/album/")
         }
     }
 }
@@ -254,10 +258,10 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
     let ytdlp = resolve_binary("yt-dlp")
         .ok_or_else(|| "yt-dlp no está disponible para analizar enlaces.".to_string())?;
     let use_playlist = should_extract_playlist(&cleaned_url, playlist_mode);
-    let can_toggle = url_has_video_and_list(&cleaned_url) || use_playlist;
+    let can_toggle = url_has_video_and_list(&cleaned_url);
 
     let mut cmd = tokio::process::Command::new(ytdlp);
-    cmd.args(["--dump-single-json", "--no-warnings", "--skip-download"]);
+    cmd.args(["--dump-single-json", "--no-warnings", "--skip-download", "--socket-timeout", "25"]);
     if let Some(deno) = resolve_binary("deno") {
         cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
     }
@@ -267,7 +271,7 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
         }
     }
     if use_playlist {
-        cmd.args(["--flat-playlist", "--playlist-items", "1-200"]);
+        cmd.args(["--flat-playlist", "--playlist-items", "1-200", "--ignore-errors", "--no-abort-on-error"]);
     } else {
         cmd.arg("--no-playlist");
     }
@@ -278,19 +282,46 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
         .output()
         .await
         .map_err(|e| format!("Error ejecutando yt-dlp: {e}"))?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(if err.is_empty() {
-            "No se pudo obtener información del enlace.".into()
-        } else {
-            err
-        });
+
+    let parsed_json: Option<Value> = serde_json::from_slice(&output.stdout).ok();
+    let has_playlist_payload = parsed_json
+        .as_ref()
+        .map(|v| {
+            v.get("_type").and_then(Value::as_str) == Some("playlist")
+                && v.get("entries").and_then(Value::as_array).is_some()
+        })
+        .unwrap_or(false);
+
+    if !output.status.success() && !(use_playlist && has_playlist_payload) {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        let err = stderr_str
+            .lines()
+            .map(str::trim)
+            .rfind(|l| l.contains("ERROR:"))
+            .or_else(|| stderr_str.lines().map(str::trim).rfind(|l| !l.is_empty()))
+            .unwrap_or("No se pudo obtener información del enlace.")
+            .to_string();
+        return Err(err);
     }
 
-    let info: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|_| "Respuesta inválida de yt-dlp al analizar.".to_string())?;
+    let raw_info = parsed_json
+        .ok_or_else(|| "Respuesta inválida de yt-dlp al analizar.".to_string())?;
 
-    let is_playlist = info.get("_type").and_then(Value::as_str) == Some("playlist")
+    let is_playlist_payload = raw_info.get("_type").and_then(Value::as_str) == Some("playlist")
+        && raw_info.get("entries").and_then(Value::as_array).is_some();
+
+    let info = if !use_playlist && is_playlist_payload {
+        raw_info
+            .get("entries")
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.iter().find(|e| e.is_object()).cloned())
+            .ok_or_else(|| "La lista no contiene elementos disponibles.".to_string())?
+    } else {
+        raw_info
+    };
+
+    let is_playlist = use_playlist
+        && info.get("_type").and_then(Value::as_str) == Some("playlist")
         && info.get("entries").and_then(Value::as_array).is_some();
 
     if is_playlist {
@@ -300,8 +331,16 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
         let mut first_thumb = info.get("thumbnail").and_then(Value::as_str).map(str::to_string);
 
         for (idx, ent) in raw_entries.into_iter().enumerate() {
+            if !ent.is_object() {
+                continue;
+            }
             let title = ent.get("title").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            if title.is_empty() || title == "[Private video]" || title == "[Deleted video]" {
+            if title.is_empty()
+                || matches!(
+                    title.as_str(),
+                    "[Private video]" | "[Deleted video]" | "[Unavailable video]"
+                )
+            {
                 continue;
             }
             let dur = ent.get("duration").and_then(Value::as_f64).map(|d| d.max(0.0).round() as u64);
@@ -331,6 +370,9 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
                     .map(str::to_string),
             });
         }
+        if entries.is_empty() {
+            return Err("La lista no contiene elementos disponibles.".into());
+        }
         let pl_title = info
             .get("title")
             .and_then(Value::as_str)
@@ -338,7 +380,12 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
             .trim()
             .to_string();
         return Ok(MediaInfoResponse {
-            url: info.get("webpage_url").and_then(Value::as_str).unwrap_or(&cleaned_url).to_string(),
+            url: info
+                .get("webpage_url")
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or(&cleaned_url)
+                .to_string(),
             title: pl_title.clone(),
             uploader: info.get("uploader").or_else(|| info.get("channel")).and_then(Value::as_str).map(str::to_string),
             duration: if total_dur > 0 { Some(total_dur) } else { None },
@@ -366,7 +413,7 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
             playlist_title: Some(pl_title),
             playlist_count: entries.len(),
             playlist_entries: entries,
-            can_toggle_playlist: true,
+            can_toggle_playlist: can_toggle,
         });
     }
 
@@ -503,13 +550,27 @@ pub fn build_video_format_selector(height: Option<u32>, container: &str) -> Stri
     }
 }
 
-pub fn move_to_unique_destination(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+pub fn move_to_unique_destination_named(
+    src: &Path,
+    dest_dir: &Path,
+    desired_name: &str,
+) -> Result<PathBuf, String> {
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
-    let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let trimmed = desired_name.trim();
+    let name = if trimmed.is_empty() {
+        src.file_name().unwrap_or_default().to_string_lossy().to_string()
+    } else {
+        trimmed.to_string()
+    };
     let mut target = dest_dir.join(&name);
     if target.exists() {
-        let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("archivo");
-        let ext = src.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+        let name_path = Path::new(&name);
+        let stem = name_path.file_stem().and_then(|s| s.to_str()).unwrap_or("archivo");
+        let ext = name_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
         let mut i = 1usize;
         loop {
             let cand = dest_dir.join(format!("{stem} ({i}){ext}"));
@@ -525,6 +586,11 @@ pub fn move_to_unique_destination(src: &Path, dest_dir: &Path) -> Result<PathBuf
         let _ = fs::remove_file(src);
     }
     Ok(target)
+}
+
+pub fn move_to_unique_destination(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
+    let name = src.file_name().unwrap_or_default().to_string_lossy().to_string();
+    move_to_unique_destination_named(src, dest_dir, &name)
 }
 
 pub fn find_output_files(job_dir: &Path) -> Result<Vec<PathBuf>, String> {

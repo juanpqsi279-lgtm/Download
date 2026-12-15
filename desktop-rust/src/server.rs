@@ -320,21 +320,19 @@ async fn stream_events_handler(
     State(state): State<AppState>,
     AxumPath(job_id): AxumPath<String>,
 ) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, StatusCode> {
-    let Some((initial, mut rx)) = state.jobs.subscribe(&job_id) else {
+    let Some((initial, rx)) = state.jobs.subscribe(&job_id) else {
         return Err(StatusCode::NOT_FOUND);
     };
 
-    let stream = async_stream_channel(initial, &mut rx);
-    let _ = &rx;
+    let stream = async_stream_channel(initial, rx);
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
 fn async_stream_channel(
     initial: crate::jobs::JobStatusResponse,
-    rx: &mut broadcast::Receiver<crate::jobs::JobStatusResponse>,
+    mut rx: broadcast::Receiver<crate::jobs::JobStatusResponse>,
 ) -> impl Stream<Item = Result<Event, Infallible>> {
-    let mut rx = rx.resubscribe();
-    let (tx_mpsc, rx_mpsc) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(32);
+    let (tx_mpsc, rx_mpsc) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
     tokio::spawn(async move {
         let payload = serde_json::to_string(&initial).unwrap_or_default();
         if tx_mpsc.send(Ok(Event::default().data(payload))).await.is_err() {
@@ -343,14 +341,20 @@ fn async_stream_channel(
         if matches!(initial.status.as_str(), "completed" | "error" | "cancelled") {
             return;
         }
-        while let Ok(snap) = rx.recv().await {
-            let term = matches!(snap.status.as_str(), "completed" | "error" | "cancelled");
-            let data = serde_json::to_string(&snap).unwrap_or_default();
-            if tx_mpsc.send(Ok(Event::default().data(data))).await.is_err() {
-                break;
-            }
-            if term {
-                break;
+        loop {
+            match rx.recv().await {
+                Ok(snap) => {
+                    let term = matches!(snap.status.as_str(), "completed" | "error" | "cancelled");
+                    let data = serde_json::to_string(&snap).unwrap_or_default();
+                    if tx_mpsc.send(Ok(Event::default().data(data))).await.is_err() {
+                        break;
+                    }
+                    if term {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
             }
         }
     });

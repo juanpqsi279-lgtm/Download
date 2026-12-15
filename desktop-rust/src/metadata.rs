@@ -398,11 +398,11 @@ pub async fn resolve_cover_input(
     Ok(None)
 }
 
-fn ensure_jpeg_or_png(bytes: Vec<u8>, mime: &str) -> Result<(Vec<u8>, MimeType), String> {
-    if mime == "image/png" || bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+pub(crate) fn ensure_jpeg_or_png(bytes: Vec<u8>, _mime: &str) -> Result<(Vec<u8>, MimeType), String> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         return Ok((bytes, MimeType::Png));
     }
-    if mime == "image/jpeg" || bytes.starts_with(b"\xff\xd8\xff") {
+    if bytes.starts_with(b"\xff\xd8\xff") {
         return Ok((bytes, MimeType::Jpeg));
     }
     let ffmpeg = resolve_binary("ffmpeg")
