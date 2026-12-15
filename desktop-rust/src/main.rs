@@ -366,4 +366,63 @@ mod tests {
         let eof = read_lossy_line(&mut reader, &mut buf).await.unwrap();
         assert!(eof.is_none());
     }
+
+    #[test]
+    fn test_build_metadata_from_info_json_extracts_full_tags() {
+        use crate::jobs::build_metadata_from_info_json;
+
+        let info = serde_json::json!({
+            "title": "Femme Fatale (Official)",
+            "track": "Femme Fatale",
+            "artist": "",
+            "artists": ["Mon Laferte", "Nathy Peluso"],
+            "uploader": "Mon Laferte - Topic",
+            "album": "FEMME FATALE",
+            "release_year": null,
+            "release_date": "",
+            "upload_date": "20251023",
+            "genre": "",
+            "categories": ["Music"]
+        });
+        let meta = build_metadata_from_info_json(&info, "Fallback", Some((3, 12)), None);
+        assert_eq!(meta.title.as_deref(), Some("Femme Fatale"));
+        assert_eq!(meta.artist.as_deref(), Some("Mon Laferte, Nathy Peluso"));
+        assert_eq!(meta.album.as_deref(), Some("FEMME FATALE"));
+        assert_eq!(meta.year.as_deref(), Some("2025"));
+        assert_eq!(meta.genre.as_deref(), Some("Music"));
+        assert_eq!(meta.track.as_deref(), Some("3/12"));
+
+        let topic_only = serde_json::json!({
+            "title": "Cancion Demo",
+            "uploader": "Juan Pqsi - Topic",
+            "release_year": 2026
+        });
+        let meta2 = build_metadata_from_info_json(&topic_only, "Fallback", None, None);
+        assert_eq!(meta2.artist.as_deref(), Some("Juan Pqsi"));
+        assert_eq!(meta2.year.as_deref(), Some("2026"));
+        assert!(meta2.track.is_none());
+    }
+
+    #[test]
+    fn test_usb_audio_format_selector_and_sequential_copy() {
+        use crate::jobs::{build_usb_audio_format_selector, stream_copy_to_usb_unique};
+
+        assert_eq!(build_usb_audio_format_selector("m4a"), "bestaudio[ext=m4a]/bestaudio/best");
+        assert_eq!(build_usb_audio_format_selector("opus"), "bestaudio[acodec=opus]/bestaudio/best");
+        assert_eq!(build_usb_audio_format_selector("mp3"), "bestaudio/best");
+
+        let td = tempfile::tempdir().unwrap();
+        let src1 = td.path().join("tmp1.mp3");
+        let src2 = td.path().join("tmp2.mp3");
+        let usb = td.path().join("usb_dest");
+        std::fs::write(&src1, b"ID3track1data").unwrap();
+        std::fs::write(&src2, b"ID3track2data").unwrap();
+
+        let p1 = stream_copy_to_usb_unique(&src1, &usb, "song.mp3").unwrap();
+        let p2 = stream_copy_to_usb_unique(&src2, &usb, "song.mp3").unwrap();
+        assert_eq!(p1.file_name().unwrap().to_string_lossy(), "song.mp3");
+        assert_eq!(p2.file_name().unwrap().to_string_lossy(), "song (1).mp3");
+        assert_eq!(std::fs::read(&p1).unwrap(), b"ID3track1data");
+        assert_eq!(std::fs::read(&p2).unwrap(), b"ID3track2data");
+    }
 }

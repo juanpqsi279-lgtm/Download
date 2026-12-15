@@ -417,7 +417,14 @@ pub(crate) fn ensure_jpeg_or_png(bytes: Vec<u8>, _mime: &str) -> Result<(Vec<u8>
     let mut cmd = Command::new(ffmpeg);
     cmd.args(["-y", "-v", "error", "-i"])
         .arg(&src)
-        .args(["-frames:v", "1", "-q:v", "2"])
+        .args([
+            "-vf",
+            "scale='min(600,iw)':'min(600,ih)':force_original_aspect_ratio=decrease",
+            "-frames:v",
+            "1",
+            "-q:v",
+            "4",
+        ])
         .arg(&dst);
     hide_console_if_windows(&mut cmd);
     let out = cmd.output().map_err(|e| e.to_string())?;

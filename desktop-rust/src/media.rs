@@ -124,6 +124,35 @@ pub fn validate_url(raw_url: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn is_yt_video_id(s: &str) -> bool {
+    s.len() == 11
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn normalize_entry_url(ent: &Value) -> Option<String> {
+    if let Some(raw) = ent
+        .get("webpage_url")
+        .or_else(|| ent.get("url"))
+        .and_then(Value::as_str)
+    {
+        let s = raw.trim();
+        if s.starts_with("http://") || s.starts_with("https://") {
+            return Some(s.to_string());
+        }
+        if is_yt_video_id(s) {
+            return Some(format!("https://www.youtube.com/watch?v={s}"));
+        }
+    }
+    if let Some(id) = ent.get("id").and_then(Value::as_str) {
+        let s = id.trim();
+        if is_yt_video_id(s) {
+            return Some(format!("https://www.youtube.com/watch?v={s}"));
+        }
+    }
+    None
+}
+
 pub fn format_duration(seconds: Option<u64>) -> Option<String> {
     let total = seconds?;
     let h = total / 3600;
@@ -366,11 +395,7 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
                     .and_then(Value::as_str)
                     .map(str::to_string),
                 thumbnail: thumb,
-                url: ent
-                    .get("webpage_url")
-                    .or_else(|| ent.get("url"))
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
+                url: normalize_entry_url(&ent),
             });
         }
         if entries.is_empty() {

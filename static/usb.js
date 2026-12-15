@@ -986,6 +986,16 @@
     const playlistItems = isPl
       ? Array.from(usbState.selectedPlaylistIndices).sort((a, b) => a - b)
       : null;
+    const playlistUrls = isPl
+      ? (media.playlist_entries || [])
+          .filter((entry) => usbState.selectedPlaylistIndices.has(entry.index) && entry.url)
+          .sort((a, b) => a.index - b.index)
+          .map((entry) => ({
+            index: entry.index,
+            url: entry.url,
+            title: entry.title || null,
+          }))
+      : null;
     if (isPl && (!playlistItems || playlistItems.length === 0)) {
       showStatus("Selecciona al menos 1 pista de la playlist.", true);
       return;
@@ -1008,6 +1018,7 @@
           title_hint: media.playlist_title || media.title || null,
           is_playlist: isPl,
           playlist_items: playlistItems,
+          playlist_urls: playlistUrls && playlistUrls.length ? playlistUrls : null,
           usb_drive_root: active.root_path,
           usb_target_rel: usbState.currentRel,
           usb_car_safe: Boolean(els.usbOptCarSafe.checked),
