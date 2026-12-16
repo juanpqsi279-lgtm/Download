@@ -67,6 +67,9 @@
     usbMediaTitle: document.getElementById("usbMediaTitle"),
     usbMediaUploader: document.getElementById("usbMediaUploader"),
     usbClearAnalyzedBtn: document.getElementById("usbClearAnalyzedBtn"),
+    usbPlaylistScopeBar: document.getElementById("usbPlaylistScopeBar"),
+    usbScopeSingleBtn: document.getElementById("usbScopeSingleBtn"),
+    usbScopePlaylistBtn: document.getElementById("usbScopePlaylistBtn"),
     usbPlaylistPanel: document.getElementById("usbPlaylistPanel"),
     usbPlaylistSummary: document.getElementById("usbPlaylistSummary"),
     usbCreatePlFolder: document.getElementById("usbCreatePlFolder"),
@@ -768,7 +771,7 @@
     els.usbCopyLibraryModal.hidden = false;
 
     try {
-      const resp = await fetch("/api/library?scope=all");
+      const resp = await fetch("/api/library/files?scope=all");
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || "No se pudo cargar la biblioteca.");
       const allItems = Array.isArray(data.items) ? data.items : [];
@@ -858,13 +861,14 @@
     });
   }
 
-  async function analyzeUsbUrl(e) {
+  async function analyzeUsbUrl(e, overrideMode) {
     if (e) e.preventDefault();
     const url = els.usbUrlInput.value.trim();
     if (!url) {
       showStatus("Pega un enlace para analizarlo antes de grabarlo en la USB.", true);
       return;
     }
+    const playlistMode = overrideMode || "auto";
     clearStatus();
     els.usbAnalyzeBtn.disabled = true;
     els.usbAnalyzeBtn.textContent = "Analizando...";
@@ -872,7 +876,7 @@
       const resp = await fetch("/api/info", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url, playlist_mode: "auto" }),
+        body: JSON.stringify({ url, playlist_mode: playlistMode }),
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || "No se pudo analizar el enlace.");
@@ -905,6 +909,15 @@
       : (media.duration_text || "Audio");
     els.usbMediaTitle.textContent = media.playlist_title || media.title || "Enlace listo";
     els.usbMediaUploader.textContent = media.uploader || "";
+
+    const canToggle = Boolean(media.can_toggle_playlist);
+    if (els.usbPlaylistScopeBar) {
+      els.usbPlaylistScopeBar.hidden = !canToggle;
+      if (canToggle && els.usbScopeSingleBtn && els.usbScopePlaylistBtn) {
+        els.usbScopeSingleBtn.className = media.is_playlist ? "apple-secondary-pill" : "apple-blue-pill";
+        els.usbScopePlaylistBtn.className = media.is_playlist ? "apple-blue-pill" : "apple-secondary-pill";
+      }
+    }
 
     const isPl = Boolean(media.is_playlist && Array.isArray(media.playlist_entries) && media.playlist_entries.length);
     els.usbPlaylistPanel.hidden = !isPl;
@@ -973,6 +986,16 @@
     const playlistItems = isPl
       ? Array.from(usbState.selectedPlaylistIndices).sort((a, b) => a - b)
       : null;
+    const playlistUrls = isPl
+      ? (media.playlist_entries || [])
+          .filter((entry) => usbState.selectedPlaylistIndices.has(entry.index) && entry.url)
+          .sort((a, b) => a.index - b.index)
+          .map((entry) => ({
+            index: entry.index,
+            url: entry.url,
+            title: entry.title || null,
+          }))
+      : null;
     if (isPl && (!playlistItems || playlistItems.length === 0)) {
       showStatus("Selecciona al menos 1 pista de la playlist.", true);
       return;
@@ -995,6 +1018,7 @@
           title_hint: media.playlist_title || media.title || null,
           is_playlist: isPl,
           playlist_items: playlistItems,
+          playlist_urls: playlistUrls && playlistUrls.length ? playlistUrls : null,
           usb_drive_root: active.root_path,
           usb_target_rel: usbState.currentRel,
           usb_car_safe: Boolean(els.usbOptCarSafe.checked),
@@ -1140,8 +1164,16 @@
   els.usbClearAnalyzedBtn.addEventListener("click", () => {
     usbState.analyzedMedia = null;
     usbState.selectedPlaylistIndices.clear();
+    if (els.usbPlaylistScopeBar) els.usbPlaylistScopeBar.hidden = true;
     els.usbMediaPreview.hidden = true;
   });
+
+  if (els.usbScopeSingleBtn) {
+    els.usbScopeSingleBtn.addEventListener("click", () => analyzeUsbUrl(null, "single"));
+  }
+  if (els.usbScopePlaylistBtn) {
+    els.usbScopePlaylistBtn.addEventListener("click", () => analyzeUsbUrl(null, "playlist"));
+  }
 
   els.usbPlSelectAllBtn.addEventListener("click", () => {
     const entries = (usbState.analyzedMedia && usbState.analyzedMedia.playlist_entries) || [];
@@ -1180,7 +1212,7 @@
   els.usbStartBurnBtn.addEventListener("click", startUsbBurn);
   els.usbCancelBurnBtn.addEventListener("click", () => {
     if (!usbState.activeJobId) return;
-    fetch(`/api/downloads/${usbState.activeJobId}`, { method: "DELETE" }).catch(() => {});
+    fetch(`/api/downloads/${usbState.activeJobId}/cancel`, { method: "POST" }).catch(() => {});
   });
 
   els.usbSearchInput.addEventListener("input", () => {

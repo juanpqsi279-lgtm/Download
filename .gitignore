@@ -27,4 +27,5 @@ android/app/src/main/assets/static/
 ios/ExclaimDownload.xcodeproj/
 ios/build/
 ios/App/WebAssets/
+desktop-rust/target/
 !scripts/

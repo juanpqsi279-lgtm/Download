@@ -2,7 +2,7 @@
 Type=Application
 Name=!Download
 GenericName=Multimedia Downloader
-Comment=Descarga video y audio con estética Liquid Glass
+Comment=Descarga video, audio y musica directo a USB con motor nativo Rust
 Exec=exclaim-download %U
 Icon=exclaim-download
 Terminal=false

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://schema.tauri.app/schema.json",
+  "identifier": "default",
+  "description": "Default capability for !Download Rust Beta",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*/*", "http://localhost:*/*"]
+  },
+  "permissions": [
+    "core:default",
+    "dialog:default"
+  ]
+}

@@ -1,0 +1,173 @@
+name: Beta Rust + Tauri v2 (!Download)
+
+on:
+  push:
+    tags:
+      - "v*-beta*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test-python:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv and Python 3.13
+        uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.13"
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies and run pytest
+        run: |
+          uv venv --python 3.13 .venv
+          uv pip install --python .venv/bin/python -e ".[dev]"
+          .venv/bin/pytest -v
+
+  build-rust-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable MSVC
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop-rust/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-rust/Cargo.toml') }}
+
+      - name: Run Rust unit and integration tests
+        working-directory: desktop-rust
+        run: cargo test --verbose
+
+      - name: Build Rust Tauri release binary
+        working-directory: desktop-rust
+        run: cargo build --release
+
+      - name: Verify Rust binary self-check
+        shell: pwsh
+        run: |
+          .\desktop-rust\target\release\exclaim-download-rust.exe --self-check
+          if ($LASTEXITCODE -ne 0) { throw "Rust self-check failed" }
+
+      - name: Download Windows portable sidecars (yt-dlp, ffmpeg, ffprobe)
+        shell: pwsh
+        run: |
+          $stage = Join-Path $PWD "dist-beta-win\!Download-Beta-Rust"
+          New-Item -ItemType Directory -Path (Join-Path $stage "bin") -Force | Out-Null
+          Copy-Item ".\desktop-rust\target\release\exclaim-download-rust.exe" (Join-Path $stage "!Download-Beta.exe") -Force
+          Copy-Item ".\static" (Join-Path $stage "static") -Recurse -Force
+
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile (Join-Path $stage "bin\yt-dlp.exe")
+          $ffZip = Join-Path $env:RUNNER_TEMP "ffmpeg-win.zip"
+          Invoke-WebRequest -Uri "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile $ffZip
+          $ffExt = Join-Path $env:RUNNER_TEMP "ffmpeg-ext"
+          Expand-Archive -Path $ffZip -DestinationPath $ffExt -Force
+          $ffBin = Get-ChildItem -Path $ffExt -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Copy-Item (Join-Path $ffBin "ffmpeg.exe") (Join-Path $stage "bin\ffmpeg.exe") -Force
+          Copy-Item (Join-Path $ffBin "ffprobe.exe") (Join-Path $stage "bin\ffprobe.exe") -Force
+
+          New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v2.0.0-beta.1" }
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\Download-Beta-Rust-$tag-windows-x86_64.zip" -Force
+
+      - name: Upload Windows Rust Beta artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: beta-rust-windows
+          path: dist/*.zip
+
+  build-rust-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WebKitGTK and GTK3 dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev ffmpeg
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            desktop-rust/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('desktop-rust/Cargo.toml') }}
+
+      - name: Run Rust unit and integration tests
+        working-directory: desktop-rust
+        run: cargo test --verbose
+
+      - name: Build Rust Tauri release binary
+        working-directory: desktop-rust
+        run: cargo build --release
+
+      - name: Verify Rust binary self-check and bundle Linux archive
+        run: |
+          ./desktop-rust/target/release/exclaim-download-rust --self-check
+          TAG="${GITHUB_REF_NAME:-v2.0.0-beta.1}"
+          STAGE="dist-beta-linux/exclaim-download-beta"
+          mkdir -p "${STAGE}/bin" dist
+          cp ./desktop-rust/target/release/exclaim-download-rust "${STAGE}/exclaim-download-beta"
+          chmod +x "${STAGE}/exclaim-download-beta"
+          cp -R ./static "${STAGE}/static"
+          curl -L "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux" -o "${STAGE}/bin/yt-dlp"
+          chmod +x "${STAGE}/bin/yt-dlp"
+          cp "$(command -v ffmpeg)" "${STAGE}/bin/ffmpeg"
+          cp "$(command -v ffprobe)" "${STAGE}/bin/ffprobe"
+          tar -C dist-beta-linux -czf "dist/Download-Beta-Rust-${TAG}-linux-x86_64.tar.gz" exclaim-download-beta
+
+      - name: Upload Linux Rust Beta artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: beta-rust-linux
+          path: dist/*.tar.gz
+
+  publish-beta-release:
+    needs: [test-python, build-rust-windows, build-rust-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download all Beta artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Publish GitHub Pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "!Download Beta Rust (${{ github.ref_name }})"
+          prerelease: true
+          make_latest: false
+          body: |
+            ## !Download Beta Nativa (Rust + Tauri v2 + Lofty)
+
+            Compilación experimental paralela en Rust nativo para Windows y Linux escritorio, reutilizando `static/` y escribiendo metadatos/carátulas en memoria con `lofty` sin depender de Python para la interfaz ni el gestor USB.
+
+            - **Windows:** descomprime `Download-Beta-Rust-${{ github.ref_name }}-windows-x86_64.zip` y ejecuta `!Download-Beta.exe`.
+            - **Linux:** descomprime `Download-Beta-Rust-${{ github.ref_name }}-linux-x86_64.tar.gz` y ejecuta `./exclaim-download-beta`.
+          files: |
+            release-assets/beta-rust-windows/*
+            release-assets/beta-rust-linux/*

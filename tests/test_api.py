@@ -828,7 +828,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     import subprocess
     import sys
 
-    assert APP_VERSION == "1.8.0"
+    assert APP_VERSION == "2.0.0"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -852,7 +852,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -866,7 +866,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     altstore_json = json.loads(altstore_text)
     assert "oto music" not in altstore_text.lower()
     assert "liquid glass" not in altstore_text.lower()
-    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
 
     out_json = tmp_path / "altstore.json"
     out_body = tmp_path / "body.md"
@@ -876,7 +876,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v1.8.0",
+            "v2.0.0",
             "--size",
             "123456",
             "--existing",
@@ -894,11 +894,11 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "1.8.0"
+    assert generated["apps"][0]["versions"][0]["version"] == "2.0.0"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "1.8.0" in out_title.read_text(encoding="utf-8")
-    assert "1.8.0" in out_body.read_text(encoding="utf-8")
+    assert "2.0.0" in out_title.read_text(encoding="utf-8")
+    assert "2.0.0" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
@@ -1123,7 +1123,7 @@ def test_generate_altstore_source_includes_sidestore_fields() -> None:
     from scripts.generate_altstore_source import build_altstore_source
 
     manifest = build_altstore_source(
-        version="v1.8.0",
+        version="v2.0.0",
         ipa_size=25_000_000,
         release_notes="SideStore update test",
         release_date="2026-12-01T12:00:00Z",
@@ -1133,12 +1133,12 @@ def test_generate_altstore_source_includes_sidestore_fields() -> None:
     assert manifest["sourceURL"].endswith("/releases/latest/download/altstore-source.json")
 
     app_entry = manifest["apps"][0]
-    assert app_entry["version"] == "1.8.0"
+    assert app_entry["version"] == "2.0.0"
     assert app_entry["size"] == 25_000_000
     assert app_entry["versionDate"] == "2026-12-01T12:00:00Z"
     assert app_entry["versionDescription"] == "SideStore update test"
     assert app_entry["downloadURL"] == app_entry["versions"][0]["downloadURL"]
-    assert app_entry["downloadURL"].endswith("/releases/download/v1.8.0/Download-v1.8.0-ios.ipa")
+    assert app_entry["downloadURL"].endswith("/releases/download/v2.0.0/Download-v2.0.0-ios.ipa")
 
 
 def _make_fake_usb_drive(usb_root: Path) -> dict[str, object]:
@@ -1520,6 +1520,95 @@ def test_usb_direct_download_writes_only_to_usb(tmp_path: Path, monkeypatch) -> 
         assert probed["has_cover"] is True
         cov = lib.extract_embedded_cover_only(final_mp3.resolve())
         assert cov is not None and len(cov[0]) > 64
+
+
+def test_mutagen_fast_probe_and_real_embedded_metadata(tmp_path: Path, monkeypatch) -> None:
+    import json
+    import subprocess
+    from app import library_service as lib
+    from app.config import resolve_binary
+
+    ffmpeg = resolve_binary("ffmpeg")
+    ffprobe = resolve_binary("ffprobe")
+    assert ffmpeg is not None and ffprobe is not None
+
+    cover_jpg = tmp_path / "fast_cover.jpg"
+    subprocess.run(
+        [ffmpeg, "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=purple:s=64x64:d=0.1", "-frames:v", "1", str(cover_jpg)],
+        check=True,
+    )
+    cover_bytes = cover_jpg.read_bytes()
+
+    work_dir = tmp_path / "fast_tracks"
+    work_dir.mkdir()
+    specs = [
+        ("fast.mp3", ["-c:a", "libmp3lame", "-q:a", "6"]),
+        ("fast.m4a", ["-c:a", "aac", "-b:a", "128k"]),
+        ("fast.flac", ["-c:a", "flac"]),
+        ("fast.opus", ["-c:a", "libopus", "-b:a", "96k"]),
+        ("fast.wav", []),
+    ]
+    paths: list[Path] = []
+    for fname, args in specs:
+        fpath = work_dir / fname
+        _generate_test_audio(fpath, args)
+        paths.append(fpath)
+
+    # Disable ffmpeg/ffprobe resolution to prove in-memory mutagen/WAV engine needs zero subprocesses
+    monkeypatch.setattr(lib, "USER_DATA_DIR", tmp_path / "userdata")
+    monkeypatch.setattr(lib, "IMPORTED_MEDIA_DIR", tmp_path / "userdata" / "imported_media")
+    monkeypatch.setattr(lib, "LIBRARY_REGISTRY_FILE", tmp_path / "userdata" / "library_registry.json")
+    monkeypatch.setattr(lib, "get_download_dir", lambda: work_dir)
+    monkeypatch.setattr(lib, "get_device_media_dirs", lambda: [])
+    monkeypatch.setattr(lib, "resolve_binary", lambda _name: None)
+
+    for fpath in paths:
+        item = lib.apply_audio_metadata(
+            fpath,
+            title="Turbo Tag",
+            artist="Mutagen Artist",
+            album="Fast Album",
+            year="2026",
+            genre="Electronic",
+            track="4/10",
+            cover_base64="data:image/jpeg;base64," + __import__("base64").b64encode(cover_bytes).decode("ascii"),
+        )
+        assert item["title"] == "Turbo Tag", fpath.name
+        assert item["artist"] == "Mutagen Artist", fpath.name
+        assert item["album"] == "Fast Album", fpath.name
+        assert item["year"] == "2026", fpath.name
+        assert item["genre"] == "Electronic", fpath.name
+        assert item["track"] == "4/10", fpath.name
+        assert item["has_cover"] is True, fpath.name
+        cov = lib.extract_embedded_cover_only(fpath.resolve())
+        assert cov is not None and len(cov[0]) > 64, fpath.name
+
+    # Re-verify externally with real ffprobe so every external player sees all embedded tags & pictures
+    for fpath in paths:
+        probe_proc = subprocess.run(
+            [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(fpath)],
+            capture_output=True,
+            check=False,
+        )
+        assert probe_proc.returncode == 0
+        probe = json.loads(probe_proc.stdout.decode("utf-8"))
+        tags: dict[str, str] = {}
+        for s in probe.get("streams") or []:
+            if s.get("codec_type") == "audio":
+                for k, v in (s.get("tags") or {}).items():
+                    tags[str(k).lower()] = str(v)
+        for k, v in (probe.get("format") or {}).get("tags", {}).items():
+            tags[str(k).lower()] = str(v)
+        assert tags.get("title") == "Turbo Tag", fpath.name
+        assert tags.get("artist") == "Mutagen Artist", fpath.name
+        assert tags.get("album") == "Fast Album", fpath.name
+        if fpath.suffix.lower() != ".wav":
+            has_pic = any(
+                (s.get("disposition") or {}).get("attached_pic") == 1 or s.get("codec_type") == "video"
+                for s in (probe.get("streams") or [])
+            )
+            assert has_pic, f"Missing embedded pic stream for {fpath.name}"
+
 
 
 

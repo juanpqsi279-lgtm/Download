@@ -255,13 +255,19 @@ class DownloadManagerEngine(private val app: DownloadApp) {
                 addOption("--socket-timeout", "25")
                 addOption("--retries", "3")
                 addOption("--fragment-retries", "3")
+                addOption("--concurrent-fragments", "4")
                 addOption("--no-mtime")
 
                 if (job.req.mode == "video") {
                     addOption("-f", MediaParser.buildVideoFormatSelector(job.req.height, job.req.container))
                     addOption("--merge-output-format", job.req.container)
                 } else {
-                    addOption("-f", "bestaudio/best")
+                    val audioSelector = when (job.req.audioFormat.lowercase(Locale.ROOT)) {
+                        "m4a" -> "bestaudio[ext=m4a]/bestaudio/best"
+                        "opus", "ogg" -> "bestaudio[acodec=opus]/bestaudio/best"
+                        else -> "bestaudio/best"
+                    }
+                    addOption("-f", audioSelector)
                     addOption("-x")
                     addOption("--audio-format", job.req.audioFormat)
                     val q = if (job.req.audioFormat in setOf("flac", "wav")) "0" else "${job.req.audioBitrate}K"

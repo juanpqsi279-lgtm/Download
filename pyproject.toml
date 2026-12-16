@@ -1,6 +1,6 @@
 [project]
 name = "exclaim-download"
-version = "1.8.0"
+version = "2.0.0"
 description = "!Download by Juan Corporation"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -10,6 +10,7 @@ dependencies = [
     "uvicorn[standard]>=0.32.0",
     "yt-dlp[default]",
     "httpx>=0.28.0",
+    "mutagen>=1.47.0",
     "pywebview>=5.3",
 ]
 
