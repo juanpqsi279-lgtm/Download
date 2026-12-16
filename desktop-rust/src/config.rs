@@ -12,7 +12,7 @@ use std::os::windows::process::CommandExt;
 
 pub const APP_NAME: &str = "!Download";
 pub const APP_DEVELOPER: &str = "Juan Corporation";
-pub const APP_VERSION: &str = "2.0.0-beta.1";
+pub const APP_VERSION: &str = "2.0.0";
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -237,8 +237,21 @@ fn probe_tool_version(bin: &Path, args: &[&str]) -> Option<String> {
         .map(|s| s.chars().take(120).collect())
 }
 
+pub fn is_packaged_app() -> bool {
+    if cfg!(target_os = "linux") && env::var_os("APPIMAGE").is_some() {
+        return true;
+    }
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("static").join("index.html").is_file();
+        }
+    }
+    false
+}
+
 pub fn get_runtime_status() -> Value {
     let mut tools: HashMap<&str, Value> = HashMap::new();
+    let override_bin_dir = user_data_dir().join("bin");
 
     for (key, bin_name, args) in [
         ("yt_dlp", "yt-dlp", vec!["--version"]),
@@ -248,13 +261,14 @@ pub fn get_runtime_status() -> Value {
     ] {
         if let Some(path) = resolve_binary(bin_name) {
             let ver = probe_tool_version(&path, &args);
+            let is_override = path.starts_with(&override_bin_dir);
             tools.insert(
                 key,
                 json!({
                     "available": true,
                     "version": ver.unwrap_or_else(|| "Disponible".to_string()),
                     "path": path.to_string_lossy(),
-                    "using_override": false,
+                    "using_override": is_override,
                 }),
             );
         } else {
@@ -270,18 +284,23 @@ pub fn get_runtime_status() -> Value {
         }
     }
 
+    let packaged = is_packaged_app();
+    let can_update = crate::updater::can_self_update_now();
+
     json!({
         "name": APP_NAME,
         "developer": APP_DEVELOPER,
         "version": APP_VERSION,
         "platform": if cfg!(windows) { "win32" } else if cfg!(target_os = "macos") { "darwin" } else { "linux" },
         "desktop_mode": true,
-        "frozen": false,
-        "can_self_update": false,
+        "frozen": packaged,
+        "can_self_update": can_update,
+        "portable": crate::updater::is_portable_windows_install(),
         "download_dir": get_download_dir().to_string_lossy(),
         "settings": load_settings(),
         "tools": tools,
-        "rust_beta": true,
+        "engine": "rust-native",
+        "rust_beta": false,
         "metadata_engine": "lofty-native",
     })
 }

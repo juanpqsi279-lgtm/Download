@@ -416,7 +416,7 @@ final class DownloadManagerEngine {
 
         let vOut = try runYtDlp(
             job: job,
-            args: ["--newline"] + playlistFlags + [
+            args: ["--newline", "--concurrent-fragments", "4"] + playlistFlags + [
                 "--no-mtime",
                 "-f", selectors.videoSelector,
                 "-o", videoDir.appendingPathComponent("%(title).90B.%(ext)s").path,
@@ -430,7 +430,7 @@ final class DownloadManagerEngine {
         if vOut.code == 0, let videoFile = largestMediaFile(in: videoDir) {
             let aOut = try runYtDlp(
                 job: job,
-                args: ["--newline"] + playlistFlags + [
+                args: ["--newline", "--concurrent-fragments", "4"] + playlistFlags + [
                     "--no-mtime",
                     "-f", selectors.audioSelector,
                     "-o", audioDir.appendingPathComponent("audio.%(ext)s").path,
@@ -462,7 +462,7 @@ final class DownloadManagerEngine {
         try? FileManager.default.createDirectory(at: muxedDir, withIntermediateDirectories: true)
         let mOut = try runYtDlp(
             job: job,
-            args: ["--newline"] + playlistFlags + [
+            args: ["--newline", "--concurrent-fragments", "4"] + playlistFlags + [
                 "--no-mtime",
                 "-f", selectors.muxedFallback,
                 "-o", muxedDir.appendingPathComponent("%(title).90B.%(ext)s").path,
@@ -493,7 +493,7 @@ final class DownloadManagerEngine {
 
         let out = try runYtDlp(
             job: job,
-            args: ["--newline"] + playlistFlags + [
+            args: ["--newline", "--concurrent-fragments", "4"] + playlistFlags + [
                 "--no-mtime",
                 "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best",
                 "-o", audioDir.appendingPathComponent("%(title).90B.%(ext)s").path,

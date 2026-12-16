@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod updater;
 mod jobs;
 mod library;
 mod media;
@@ -100,7 +101,7 @@ fn run_self_check(rt: &tokio::runtime::Runtime) -> i32 {
 
     match res {
         Ok(_) => {
-            println!("RUST-BETA SELF-CHECK OK ({APP_VERSION})");
+            println!("SELF-CHECK OK ({APP_VERSION})");
             0
         }
         Err(err) => {
@@ -141,7 +142,7 @@ fn main() {
         ])
         .setup(move |app| {
             WebviewWindowBuilder::new(app, "main", WebviewUrl::External(launch_url.clone()))
-                .title(format!("!Download Beta v{APP_VERSION} (Rust + Tauri)"))
+                .title(format!("!Download v{APP_VERSION}"))
                 .inner_size(1220.0, 840.0)
                 .min_inner_size(820.0, 640.0)
                 .center()
@@ -149,7 +150,7 @@ fn main() {
             Ok(())
         })
         .run(tauri::generate_context!())
-        .expect("Error while running !Download Rust Beta");
+        .expect("Error while running !Download");
 }
 
 #[cfg(test)]
@@ -424,5 +425,44 @@ mod tests {
         assert_eq!(p2.file_name().unwrap().to_string_lossy(), "song (1).mp3");
         assert_eq!(std::fs::read(&p1).unwrap(), b"ID3track1data");
         assert_eq!(std::fs::read(&p2).unwrap(), b"ID3track2data");
+    }
+
+    #[test]
+    fn test_updater_semver_and_asset_selection() {
+        use crate::updater::{compare_semver, is_allowed_github_url, pick_release_asset};
+        use std::cmp::Ordering;
+
+        assert_eq!(compare_semver("v2.0.0", "1.8.0"), Ordering::Greater);
+        assert_eq!(compare_semver("2.0.0", "2.0.0-beta.1"), Ordering::Greater);
+        assert_eq!(compare_semver("1.8.0", "v1.8.0"), Ordering::Equal);
+        assert!(is_allowed_github_url("https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.0.0/Download-Setup-v2.0.0.exe").is_ok());
+        assert!(is_allowed_github_url("http://github.com/evil.exe").is_err());
+
+        let assets = vec![
+            serde_json::json!({ "name": "Download-Setup-v2.0.0.exe" }),
+            serde_json::json!({ "name": "Download-Portable-v2.0.0.zip" }),
+            serde_json::json!({ "name": "Download-v2.0.0-linux-x86_64.AppImage" }),
+            serde_json::json!({ "name": "Download-v2.0.0-linux-amd64.deb" }),
+            serde_json::json!({ "name": "Download-Portable-v2.0.0-linux-x86_64.tar.gz" }),
+        ];
+
+        assert_eq!(
+            pick_release_asset(&assets, "windows", "x86_64", false, false)
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str()),
+            Some("Download-Setup-v2.0.0.exe")
+        );
+        assert_eq!(
+            pick_release_asset(&assets, "windows", "x86_64", true, false)
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str()),
+            Some("Download-Portable-v2.0.0.zip")
+        );
+        assert_eq!(
+            pick_release_asset(&assets, "linux", "x86_64", false, true)
+                .and_then(|v| v.get("name"))
+                .and_then(|v| v.as_str()),
+            Some("Download-v2.0.0-linux-x86_64.AppImage")
+        );
     }
 }

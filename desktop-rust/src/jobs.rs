@@ -921,7 +921,8 @@ impl JobManager {
             } else {
                 format!("{}K", req.audio_bitrate)
             };
-            cmd.args(["-f", "bestaudio/best", "-x", "--audio-format", &req.audio_format, "--audio-quality", &q]);
+            let sel = build_usb_audio_format_selector(&req.audio_format);
+            cmd.args(["-f", sel, "-x", "--audio-format", &req.audio_format, "--audio-quality", &q]);
             if req.embed_metadata {
                 cmd.args(["--write-thumbnail", "--embed-metadata"]);
                 if req.audio_format != "wav" {

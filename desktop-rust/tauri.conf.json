@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "!Download Beta",
-  "version": "2.0.0-beta.1",
-  "identifier": "com.juancorporation.exclaimdownload.beta",
+  "productName": "!Download",
+  "version": "2.0.0",
+  "identifier": "com.juancorporation.exclaimdownload",
   "build": {
     "frontendDist": "../static"
   },

@@ -1,4 +1,4 @@
-﻿param(
+param(
     [string]$Version = "2.0.0-beta.1",
     [switch]$SkipBuild
 )
@@ -127,7 +127,7 @@ $tmpOut = Join-Path $env:TEMP ("exclaim_self_" + [guid]::NewGuid().ToString("N")
 try {
     $proc = Start-Process -FilePath $stagedExe -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow -RedirectStandardOutput $tmpOut
     $selfCheckOut = if (Test-Path $tmpOut) { (Get-Content $tmpOut -Raw).Trim() } else { "" }
-    if ($proc.ExitCode -ne 0 -or -not ($selfCheckOut -match "RUST-BETA SELF-CHECK OK")) {
+    if ($proc.ExitCode -ne 0 -or -not ($selfCheckOut -match "SELF-CHECK OK")) {
         throw "Falló --self-check del binario en staging (ExitCode=$($proc.ExitCode)): $selfCheckOut"
     }
     Write-Host "  $selfCheckOut" -ForegroundColor Green

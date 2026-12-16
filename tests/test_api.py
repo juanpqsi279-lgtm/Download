@@ -828,7 +828,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     import subprocess
     import sys
 
-    assert APP_VERSION == "1.8.0"
+    assert APP_VERSION == "2.0.0"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -852,7 +852,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -866,7 +866,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     altstore_json = json.loads(altstore_text)
     assert "oto music" not in altstore_text.lower()
     assert "liquid glass" not in altstore_text.lower()
-    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
 
     out_json = tmp_path / "altstore.json"
     out_body = tmp_path / "body.md"
@@ -876,7 +876,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v1.8.0",
+            "v2.0.0",
             "--size",
             "123456",
             "--existing",
@@ -894,11 +894,11 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "1.8.0"
+    assert generated["apps"][0]["versions"][0]["version"] == "2.0.0"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "1.8.0" in out_title.read_text(encoding="utf-8")
-    assert "1.8.0" in out_body.read_text(encoding="utf-8")
+    assert "2.0.0" in out_title.read_text(encoding="utf-8")
+    assert "2.0.0" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
@@ -1123,7 +1123,7 @@ def test_generate_altstore_source_includes_sidestore_fields() -> None:
     from scripts.generate_altstore_source import build_altstore_source
 
     manifest = build_altstore_source(
-        version="v1.8.0",
+        version="v2.0.0",
         ipa_size=25_000_000,
         release_notes="SideStore update test",
         release_date="2026-12-01T12:00:00Z",
@@ -1133,12 +1133,12 @@ def test_generate_altstore_source_includes_sidestore_fields() -> None:
     assert manifest["sourceURL"].endswith("/releases/latest/download/altstore-source.json")
 
     app_entry = manifest["apps"][0]
-    assert app_entry["version"] == "1.8.0"
+    assert app_entry["version"] == "2.0.0"
     assert app_entry["size"] == 25_000_000
     assert app_entry["versionDate"] == "2026-12-01T12:00:00Z"
     assert app_entry["versionDescription"] == "SideStore update test"
     assert app_entry["downloadURL"] == app_entry["versions"][0]["downloadURL"]
-    assert app_entry["downloadURL"].endswith("/releases/download/v1.8.0/Download-v1.8.0-ios.ipa")
+    assert app_entry["downloadURL"].endswith("/releases/download/v2.0.0/Download-v2.0.0-ios.ipa")
 
 
 def _make_fake_usb_drive(usb_root: Path) -> dict[str, object]:

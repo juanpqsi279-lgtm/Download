@@ -4,9 +4,21 @@
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
   const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
-  const FALLBACK_APP_VERSION = "1.8.0";
+  const FALLBACK_APP_VERSION = "2.0.0";
 
   const WHATS_NEW_HISTORY = [
+    {
+      version: "2.0.0",
+      title: "Nueva generación en Rust + Tauri v2, Turbo USB 4x y más velocidad",
+      summary: "Nos pasamos a Rust en Windows y Linux: app nativa mucho más rápida y ligera (~3x menos RAM), grabación USB Turbo 4x y descargas optimizadas en todos los dispositivos.",
+      highlights: [
+        "Migración completa a Rust + Tauri v2 en Windows y Linux: arranque casi instantáneo, consumo de RAM drásticamente menor (~3x menos memoria) y paquete nativo con FFmpeg, FFprobe, Deno y yt-dlp integrados.",
+        "Motor Turbo 4x para grabar USB directa: descarga hasta 4 pistas en paralelo con conversión FFmpeg de una sola pasada, escritura secuencial por búferes de 256 KB e incrustación nativa en Rust (lofty) — grabar directo a tu USB ahora es mucho más rápido que bajar en PC y copiar después.",
+        "Descargas y reproducción más fluidas en escritorio: transmisión multimedia por rangos asíncronos en fragmentos sin cargar videos enteros en RAM, selección inteligente de contenedores de audio sin recodificación innecesaria y soporte resiliente para playlists de más de 100 canciones.",
+        "Actualizaciones integradas en Rust: comprobación y descarga directa de nuevas versiones desde GitHub Releases y actualización en caliente de yt-dlp sin reiniciar la aplicación.",
+        "Optimizaciones en Android e iOS: descarga concurrente de fragmentos HLS/DASH (4 hilos) y selección directa de pistas de audio nativas para acelerar cada descarga.",
+      ],
+    },
     {
       version: "1.8.0",
       title: "Modo USB (Grabar música directo a USB) y actualización nativa SideStore iOS",

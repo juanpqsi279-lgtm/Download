@@ -1,6 +1,6 @@
 [project]
 name = "exclaim-download"
-version = "1.8.0"
+version = "2.0.0"
 description = "!Download by Juan Corporation"
 readme = "README.md"
 license = { file = "LICENSE" }

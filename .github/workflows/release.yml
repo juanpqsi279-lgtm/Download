@@ -23,18 +23,26 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rust
+
       - name: Set up uv and Python 3.13
         uses: astral-sh/setup-uv@v4
         with:
           python-version: "3.13"
 
-      - name: Install dependencies
+      - name: Install Python test dependencies
         shell: pwsh
         run: |
           uv venv --python 3.13 .venv
           uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
 
-      - name: Download portable FFmpeg and Deno
+      - name: Download portable FFmpeg, Deno, and yt-dlp
         shell: pwsh
         run: |
           $ProgressPreference = "SilentlyContinue"
@@ -47,24 +55,60 @@ jobs:
           Invoke-WebRequest -Uri "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip" -OutFile "_tmp\deno.zip"
           Expand-Archive -Path "_tmp\deno.zip" -DestinationPath "_tmp\deno" -Force
           Copy-Item (Get-ChildItem "_tmp\deno" -Recurse -Filter "deno.exe" | Select-Object -First 1).FullName "bin\deno.exe" -Force
+
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile "bin\yt-dlp.exe"
           Remove-Item "_tmp" -Recurse -Force
 
-      - name: Run unit tests
+      - name: Run Python and Rust unit tests
         shell: pwsh
         run: |
           .\.venv\Scripts\pytest.exe -v
+          if ($LASTEXITCODE -ne 0) { throw "Python pytest failed with exit code $LASTEXITCODE" }
+          Push-Location desktop-rust
+          try {
+            cargo test
+            if ($LASTEXITCODE -ne 0) { throw "Cargo test failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
 
-      - name: Build Windows executable, installer (.exe), and portable archive (.zip)
+      - name: Build Windows Rust executable, installer (.exe), and portable archive (.zip)
         shell: pwsh
         env:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v1.8.0" }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v2.0.0" }
           $ver = $tag.TrimStart("v")
 
-          .\.venv\Scripts\pyinstaller.exe --noconfirm --clean build.spec
-          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed with exit code $LASTEXITCODE" }
+          Push-Location desktop-rust
+          try {
+            cargo build --release
+            if ($LASTEXITCODE -ne 0) { throw "Cargo build --release failed with exit code $LASTEXITCODE" }
+          } finally {
+            Pop-Location
+          }
+
+          $stageDir = "dist\!Download"
+          $stageBinDir = "$stageDir\bin"
+          if (Test-Path $stageDir) { Remove-Item $stageDir -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path $stageDir, $stageBinDir | Out-Null
+
+          Copy-Item "desktop-rust\target\release\exclaim-download-rust.exe" "$stageDir\!Download.exe" -Force
+          $loaderSrc = "desktop-rust\target\release\WebView2Loader.dll"
+          if (-not (Test-Path $loaderSrc)) {
+            $foundLoader = Get-ChildItem -Path "desktop-rust\target\release\build" -Recurse -Filter "WebView2Loader.dll" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match "\\x64\\" } | Select-Object -First 1
+            if ($foundLoader) { $loaderSrc = $foundLoader.FullName }
+          }
+          if (Test-Path $loaderSrc) {
+            Copy-Item $loaderSrc "$stageDir\WebView2Loader.dll" -Force
+          }
+
+          Copy-Item "static" "$stageDir\static" -Recurse -Force
+          foreach ($binName in @("ffmpeg.exe", "ffprobe.exe", "deno.exe", "yt-dlp.exe")) {
+            Copy-Item "bin\$binName" "$stageBinDir\$binName" -Force
+          }
 
           $p = Start-Process -FilePath ".\dist\!Download\!Download.exe" -ArgumentList "--self-check" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Self-check failed with exit code $($p.ExitCode)" }
@@ -233,17 +277,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install system runtime libraries
+      - name: Install system build and WebKitGTK libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            libegl1 libgl1 libgbm1 libnss3 libnspr4 libasound2t64 \
-            libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
-            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 \
-            libxcb-shape0 libxcb-xinerama0 libxcb-xfixes0 libxcomposite1 \
-            libxdamage1 libxrandr2 libxtst6 libdbus-1-3 libfontconfig1 \
-            libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev \
+            build-essential pkg-config libssl-dev libudev-dev patchelf file \
             dpkg xz-utils curl unzip
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop-rust
 
       - name: Set up uv and Python 3.13
         uses: astral-sh/setup-uv@v4
@@ -252,16 +300,17 @@ jobs:
 
       - name: Bootstrap dependencies and portable binaries
         run: |
-          chmod +x scripts/bootstrap.sh scripts/build_linux_packages.sh download-desktop.sh start.sh
+          chmod +x scripts/bootstrap.sh scripts/build_linux_packages.sh scripts/build_linux_rust_packages.sh download-desktop.sh start.sh
           ./scripts/bootstrap.sh --dev
 
-      - name: Run unit tests
+      - name: Run Python and Rust unit tests
         run: |
           .venv/bin/pytest -v
+          (cd desktop-rust && cargo test)
 
-      - name: Build Linux packages (.AppImage, .deb, .tar.gz)
+      - name: Build Linux Rust packages (.AppImage, .deb, .tar.gz)
         run: |
-          ./scripts/build_linux_packages.sh
+          ./scripts/build_linux_rust_packages.sh
 
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
@@ -314,8 +363,8 @@ jobs:
 
       - name: Package Android APK artifacts
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.8.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.8.0"; fi
+          TAG="${GITHUB_REF_NAME:-v2.0.0}"
+          if [[ "$TAG" != v* ]]; then TAG="v2.0.0"; fi
           mkdir -p dist
           ARM64_APK=$(find android/app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           UNIV_APK=$(find android/app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
@@ -369,8 +418,8 @@ jobs:
 
       - name: Package .ipa archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v1.8.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v1.8.0"; fi
+          TAG="${GITHUB_REF_NAME:-v2.0.0}"
+          if [[ "$TAG" != v* ]]; then TAG="v2.0.0"; fi
           APP_BUNDLE="ios/build/DerivedData/Build/Products/Release-iphoneos/ExclaimDownload.app"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "Missing ExclaimDownload.app"

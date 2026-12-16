@@ -20,12 +20,20 @@
       "iconURL": "https://raw.githubusercontent.com/juanpqsi279-lgtm/Download/main/static/icon.png",
       "tintColor": "#0A84FF",
       "category": "utilities",
-      "version": "1.8.0",
-      "versionDate": "2026-12-14T20:52:16Z",
-      "versionDescription": "Nuevo Modo USB para descargar, etiquetar con metadatos y carátulas reales y organizar memorias USB directo en Windows y Linux sin ocupar tu PC, más actualización nativa en iOS con SideStore.",
-      "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v1.8.0/Download-v1.8.0-ios.ipa",
-      "size": 0,
+      "version": "2.0.0",
+      "versionDate": "2026-12-16T02:26:59Z",
+      "versionDescription": "Nos pasamos a Rust en Windows y Linux: hasta 3x menos memoria RAM, arranque instantáneo, grabación USB Turbo 4x mucho más rápida que descargar en PC y copiar, más aceleración de fragmentos en Android e iOS.",
+      "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.0.0/Download-v2.0.0-ios.ipa",
+      "size": 18000000,
       "versions": [
+        {
+          "version": "2.0.0",
+          "date": "2026-12-16T02:26:59Z",
+          "localizedDescription": "Nos pasamos a Rust en Windows y Linux: hasta 3x menos memoria RAM, arranque instantáneo, grabación USB Turbo 4x mucho más rápida que descargar en PC y copiar, más aceleración de fragmentos en Android e iOS.",
+          "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.0.0/Download-v2.0.0-ios.ipa",
+          "size": 18000000,
+          "minOSVersion": "15.0"
+        },
         {
           "version": "1.8.0",
           "date": "2026-12-14T20:52:16Z",

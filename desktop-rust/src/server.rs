@@ -1,4 +1,4 @@
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Multipart, Path as AxumPath, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -10,9 +10,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::convert::Infallible;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tokio::sync::broadcast;
+use tokio_stream::wrappers::ReceiverStream;
 use tower_http::services::ServeDir;
 
 use crate::config::{
@@ -73,6 +75,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/settings", post(settings_handler))
         .route("/api/updates/check", get(check_updates_handler))
         .route("/api/updates/engine", post(update_engine_handler))
+        .route("/api/updates/app", post(install_app_update_handler))
         .route("/api/system/open-folder", post(open_folder_handler))
         .route("/api/system/open-file", post(open_file_handler))
         .route("/api/info", post(analyze_handler))
@@ -141,7 +144,7 @@ async fn health_handler() -> Json<Value> {
         "status": "ok",
         "app": APP_NAME,
         "version": APP_VERSION,
-        "engine": "rust-beta-lofty",
+        "engine": "rust-native-lofty",
     }))
 }
 
@@ -176,25 +179,39 @@ async fn settings_handler(Json(req): Json<SettingsPayload>) -> Response {
     .into_response()
 }
 
-async fn check_updates_handler() -> Json<Value> {
-    Json(json!({
-        "update_available": false,
-        "current_version": APP_VERSION,
-        "latest_version": APP_VERSION,
-        "message": format!("Estás probando !Download Beta Rust v{APP_VERSION}."),
-        "release_notes": Value::Null,
-        "release_url": Value::Null,
-        "asset_url": Value::Null,
-        "asset_name": Value::Null,
-    }))
+#[derive(Deserialize)]
+struct AppUpdateReq {
+    asset_url: String,
+    #[serde(default)]
+    asset_name: Option<String>,
 }
 
-async fn update_engine_handler() -> Json<Value> {
-    Json(json!({
-        "updated": false,
-        "restart_required": false,
-        "message": "En la Beta Rust, yt-dlp se ejecuta como binario externo en bin/.",
-    }))
+async fn check_updates_handler() -> Json<Value> {
+    Json(crate::updater::check_app_update().await)
+}
+
+async fn update_engine_handler() -> Response {
+    match crate::updater::update_ytdlp_engine().await {
+        Ok(v) => Json(v).into_response(),
+        Err(err) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "restart_required": false, "message": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn install_app_update_handler(Json(req): Json<AppUpdateReq>) -> Response {
+    match crate::updater::download_and_apply_app_update(&req.asset_url, req.asset_name.as_deref())
+        .await
+    {
+        Ok(v) => Json(v).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "detail": err })),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -425,36 +442,83 @@ async fn library_upload_handler(mut multipart: Multipart) -> Response {
     err_response("No se recibió ningún archivo.".into())
 }
 
-fn serve_media_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
-    let Ok(meta) = fs::metadata(path) else {
+async fn serve_media_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
+    let Ok(meta) = tokio::fs::metadata(path).await else {
         return (StatusCode::NOT_FOUND, "Archivo no encontrado").into_response();
     };
     let total_len = meta.len();
     let mime = guess_media_mime(path);
 
+    if total_len == 0 {
+        return (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, mime.to_string()),
+                (header::ACCEPT_RANGES, "bytes".into()),
+                (header::CONTENT_LENGTH, "0".into()),
+            ],
+            Body::empty(),
+        )
+            .into_response();
+    }
+
     if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
         if let Some(spec) = range_val.strip_prefix("bytes=") {
             let (s_str, e_str) = spec.split_once('-').unwrap_or((spec, ""));
-            let start = s_str.parse::<u64>().unwrap_or(0).min(total_len.saturating_sub(1));
-            let end = e_str
-                .parse::<u64>()
-                .ok()
-                .map(|v| v.min(total_len.saturating_sub(1)))
-                .unwrap_or_else(|| (start + 2 * 1024 * 1024 - 1).min(total_len.saturating_sub(1)));
-            if end >= start && total_len > 0 {
+            let (start, end) = if s_str.trim().is_empty() {
+                let suffix = e_str.trim().parse::<u64>().unwrap_or(0).max(1);
+                let s = total_len.saturating_sub(suffix);
+                (s, total_len - 1)
+            } else {
+                let s = s_str.trim().parse::<u64>().unwrap_or(0);
+                if s >= total_len {
+                    return (
+                        StatusCode::RANGE_NOT_SATISFIABLE,
+                        [(header::CONTENT_RANGE, format!("bytes */{total_len}"))],
+                    )
+                        .into_response();
+                }
+                let max_chunk: u64 = 4 * 1024 * 1024;
+                let e = e_str
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .map(|v| v.min(total_len - 1).min(s + max_chunk - 1))
+                    .unwrap_or_else(|| (s + max_chunk - 1).min(total_len - 1));
+                (s, e)
+            };
+
+            if end >= start {
                 let len = (end - start + 1) as usize;
-                if let Ok(mut f) = fs::File::open(path) {
-                    if f.seek(SeekFrom::Start(start)).is_ok() {
+                if let Ok(mut f) = tokio::fs::File::open(path).await {
+                    if f.seek(SeekFrom::Start(start)).await.is_ok() {
                         let mut buf = vec![0u8; len];
-                        if let Ok(n) = f.read(&mut buf) {
-                            buf.truncate(n);
+                        let mut read_total = 0usize;
+                        while read_total < len {
+                            match f.read(&mut buf[read_total..]).await {
+                                Ok(0) => break,
+                                Ok(n) => read_total += n,
+                                Err(_) => {
+                                    return (StatusCode::NOT_FOUND, "Error leyendo archivo")
+                                        .into_response()
+                                }
+                            }
+                        }
+                        if read_total > 0 {
+                            buf.truncate(read_total);
                             return (
                                 StatusCode::PARTIAL_CONTENT,
                                 [
                                     (header::CONTENT_TYPE, mime.to_string()),
                                     (header::ACCEPT_RANGES, "bytes".into()),
-                                    (header::CONTENT_RANGE, format!("bytes {start}-{}/{total_len}", start + n as u64 - 1)),
-                                    (header::CONTENT_LENGTH, n.to_string()),
+                                    (
+                                        header::CONTENT_RANGE,
+                                        format!(
+                                            "bytes {start}-{}/{total_len}",
+                                            start + read_total as u64 - 1
+                                        ),
+                                    ),
+                                    (header::CONTENT_LENGTH, read_total.to_string()),
                                 ],
                                 Body::from(buf),
                             )
@@ -466,18 +530,38 @@ fn serve_media_file_with_range(path: &Path, headers: &HeaderMap) -> Response {
         }
     }
 
-    match fs::read(path) {
-        Ok(data) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, mime.to_string()),
-                (header::ACCEPT_RANGES, "bytes".into()),
-            ],
-            Body::from(data),
-        )
-            .into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "Error leyendo archivo").into_response(),
-    }
+    let Ok(mut file) = tokio::fs::File::open(path).await else {
+        return (StatusCode::NOT_FOUND, "Error leyendo archivo").into_response();
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(4);
+    tokio::spawn(async move {
+        let mut buf = vec![0u8; 256 * 1024];
+        loop {
+            match file.read(&mut buf).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx.send(Ok(Bytes::copy_from_slice(&buf[..n]))).await.is_err() {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(e)).await;
+                    break;
+                }
+            }
+        }
+    });
+
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (header::ACCEPT_RANGES, "bytes".into()),
+            (header::CONTENT_LENGTH, total_len.to_string()),
+        ],
+        Body::from_stream(ReceiverStream::new(rx)),
+    )
+        .into_response()
 }
 
 async fn library_stream_handler(
@@ -491,7 +575,7 @@ async fn library_stream_handler(
     let Ok(res) = p.canonicalize() else {
         return err_response("NOTFOUND:Archivo no encontrado.".into());
     };
-    serve_media_file_with_range(&res, &headers)
+    serve_media_file_with_range(&res, &headers).await
 }
 
 async fn library_cover_handler(Query(q): Query<FolderPathQuery>) -> Response {
@@ -902,7 +986,7 @@ async fn usb_stream_handler(
     headers: HeaderMap,
 ) -> Response {
     match get_usb_stream_file(&q.root, &q.path) {
-        Ok(path) => serve_media_file_with_range(&path, &headers),
+        Ok(path) => serve_media_file_with_range(&path, &headers).await,
         Err(e) => err_response(e),
     }
 }

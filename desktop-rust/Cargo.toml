@@ -1,8 +1,8 @@
 [package]
 name = "exclaim-download-rust"
-version = "2.0.0-beta.1"
+version = "2.0.0"
 edition = "2021"
-description = "!Download Beta Nativo (Rust + Tauri v2 + Lofty)"
+description = "!Download Nativo (Rust + Tauri v2 + Lofty)"
 authors = ["Juan Corporation"]
 
 [build-dependencies]
