@@ -244,24 +244,30 @@ fn http_client(timeout_secs: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| format!("No se pudo inicializar el cliente HTTP: {e}"))
 }
 
+fn check_error_json(err: String, can_update: bool, packaged: bool, releases_url: &str) -> Value {
+    json!({
+        "ok": false,
+        "current_version": APP_VERSION,
+        "latest_version": APP_VERSION,
+        "update_available": false,
+        "message": &err,
+        "release_url": releases_url,
+        "html_url": releases_url,
+        "can_self_update": can_update,
+        "packaged": packaged,
+        "error": err,
+    })
+}
+
 pub async fn check_app_update() -> Value {
     let packaged = is_packaged_app();
     let can_update = can_self_update_now();
     let api_url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
+    let releases_fallback = format!("https://github.com/{GITHUB_REPO}/releases");
 
     let client = match http_client(15) {
         Ok(c) => c,
-        Err(err) => {
-            return json!({
-                "ok": false,
-                "current_version": APP_VERSION,
-                "latest_version": APP_VERSION,
-                "update_available": false,
-                "can_self_update": can_update,
-                "packaged": packaged,
-                "error": err,
-            });
-        }
+        Err(err) => return check_error_json(err, can_update, packaged, &releases_fallback),
     };
 
     let resp = match client
@@ -272,42 +278,33 @@ pub async fn check_app_update() -> Value {
     {
         Ok(r) => r,
         Err(err) => {
-            return json!({
-                "ok": false,
-                "current_version": APP_VERSION,
-                "latest_version": APP_VERSION,
-                "update_available": false,
-                "can_self_update": can_update,
-                "packaged": packaged,
-                "error": format!("No se pudo consultar GitHub Releases: {err}"),
-            });
+            return check_error_json(
+                format!("No se pudo consultar GitHub Releases: {err}"),
+                can_update,
+                packaged,
+                &releases_fallback,
+            );
         }
     };
 
     if !resp.status().is_success() {
-        return json!({
-            "ok": false,
-            "current_version": APP_VERSION,
-            "latest_version": APP_VERSION,
-            "update_available": false,
-            "can_self_update": can_update,
-            "packaged": packaged,
-            "error": format!("GitHub Releases respondió con estado {}", resp.status()),
-        });
+        return check_error_json(
+            format!("GitHub Releases respondió con estado {}", resp.status()),
+            can_update,
+            packaged,
+            &releases_fallback,
+        );
     }
 
     let payload: Value = match resp.json().await {
         Ok(v) => v,
         Err(err) => {
-            return json!({
-                "ok": false,
-                "current_version": APP_VERSION,
-                "latest_version": APP_VERSION,
-                "update_available": false,
-                "can_self_update": can_update,
-                "packaged": packaged,
-                "error": format!("Respuesta inválida de GitHub Releases: {err}"),
-            });
+            return check_error_json(
+                format!("Respuesta inválida de GitHub Releases: {err}"),
+                can_update,
+                packaged,
+                &releases_fallback,
+            );
         }
     };
 
@@ -345,6 +342,17 @@ pub async fn check_app_update() -> Value {
 
     let update_available =
         !latest_version.is_empty() && compare_semver(&latest_version, APP_VERSION) == Ordering::Greater;
+    let release_url = payload
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(releases_fallback);
+    let message = if update_available {
+        format!("Nueva versión v{latest_version} disponible.")
+    } else {
+        format!("Ya tienes la última versión (v{APP_VERSION}).")
+    };
 
     json!({
         "ok": true,
@@ -354,7 +362,9 @@ pub async fn check_app_update() -> Value {
         "release_name": payload.get("name").and_then(|v| v.as_str()).unwrap_or(""),
         "release_notes": payload.get("body").and_then(|v| v.as_str()).unwrap_or(""),
         "published_at": payload.get("published_at").and_then(|v| v.as_str()).unwrap_or(""),
-        "html_url": payload.get("html_url").and_then(|v| v.as_str()).unwrap_or(""),
+        "release_url": release_url,
+        "html_url": release_url,
+        "message": message,
         "update_available": update_available,
         "asset_name": asset_name,
         "asset_url": asset_url,
