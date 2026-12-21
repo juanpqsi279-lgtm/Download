@@ -40,6 +40,165 @@ pub struct MetadataUpdate {
     pub genre: Option<String>,
     pub track: Option<String>,
     pub cover_bytes: Option<(Vec<u8>, String)>,
+    pub source_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UsbTrackInspection {
+    pub tags: ProbedTags,
+    pub cover_dims: Option<(u32, u32)>,
+    pub embedded_youtube_id: Option<String>,
+}
+
+pub fn probe_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+        let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+        return None;
+    }
+
+    if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 {
+        let mut i = 2usize;
+        while i + 3 < bytes.len() {
+            if bytes[i] != 0xFF {
+                i += 1;
+                continue;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let marker = bytes[i];
+            i += 1;
+            if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+                continue;
+            }
+            if i + 2 > bytes.len() {
+                break;
+            }
+            let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+            if seg_len < 2 || i + seg_len > bytes.len() {
+                break;
+            }
+            let is_sof = matches!(
+                marker,
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF
+            );
+            if is_sof && seg_len >= 7 && i + 7 <= bytes.len() {
+                let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
+                let w = u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]) as u32;
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+                return None;
+            }
+            i += seg_len;
+        }
+        return None;
+    }
+
+    if bytes.len() >= 30 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        let chunk = &bytes[12..16];
+        if chunk == b"VP8X" {
+            let w = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let h = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        } else if chunk == b"VP8 " && bytes.len() >= 30 {
+            let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
+            let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        } else if chunk == b"VP8L" && bytes.len() >= 25 {
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let w = (bits & 0x3FFF) + 1;
+            let h = ((bits >> 14) & 0x3FFF) + 1;
+            if w > 0 && h > 0 {
+                return Some((w, h));
+            }
+        }
+    }
+
+    None
+}
+
+fn find_youtube_id_in_text(raw: &str) -> Option<String> {
+    if let Some(id) = crate::ytmusic::extract_youtube_video_id(raw) {
+        return Some(id);
+    }
+    for scheme in ["https://", "http://"] {
+        let mut search_from = 0usize;
+        while let Some(rel) = raw[search_from..].find(scheme) {
+            let start = search_from + rel;
+            let tail = &raw[start..];
+            let end = tail
+                .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | ')' | ']'))
+                .unwrap_or(tail.len());
+            let cand = &tail[..end];
+            if let Some(id) = crate::ytmusic::extract_youtube_video_id(cand) {
+                return Some(id);
+            }
+            search_from = start + scheme.len();
+        }
+    }
+    None
+}
+
+pub fn inspect_audio_for_ytm_scan(path: &Path) -> UsbTrackInspection {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if is_audio_ext(&ext) {
+        if let Ok(tagged) = Probe::open(path).and_then(|p| p.read()) {
+            let mut tags = probe_audio_lofty(path, &ext).unwrap_or_default();
+            let mut cover_dims: Option<(u32, u32)> = None;
+            let mut embedded_youtube_id: Option<String> = None;
+
+            for tag in tagged.tags() {
+                if cover_dims.is_none() {
+                    if let Some(pic) = tag.pictures().iter().find(|p| p.data().len() > 32) {
+                        cover_dims = probe_image_dimensions(pic.data());
+                        tags.has_cover = true;
+                    }
+                }
+                if embedded_youtube_id.is_none() {
+                    for item in tag.items() {
+                        if let Some(txt) = item.value().text() {
+                            if let Some(id) = find_youtube_id_in_text(txt) {
+                                embedded_youtube_id = Some(id);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if cover_dims.is_some() && embedded_youtube_id.is_some() {
+                    break;
+                }
+            }
+
+            return UsbTrackInspection {
+                tags,
+                cover_dims,
+                embedded_youtube_id,
+            };
+        }
+    }
+
+    UsbTrackInspection {
+        tags: probe_media_tags(path),
+        cover_dims: None,
+        embedded_youtube_id: None,
+    }
 }
 
 pub fn is_audio_ext(ext: &str) -> bool {
@@ -534,6 +693,13 @@ pub fn apply_audio_metadata_sync(path: &Path, update: MetadataUpdate) -> Result<
                 if let Some(Ok(tot)) = parts.next().map(|s| s.trim().parse::<u32>()) {
                     tag.set_track_total(tot);
                 }
+            }
+        }
+
+        if let Some(src_url) = update.source_url {
+            let trimmed = src_url.trim().to_string();
+            if !trimmed.is_empty() {
+                tag.insert_text(ItemKey::AudioSourceUrl, trimmed);
             }
         }
 

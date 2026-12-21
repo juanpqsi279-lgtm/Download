@@ -35,8 +35,8 @@ use crate::media::{
 };
 use crate::library::is_allowed_media_path;
 use crate::metadata::{
-    apply_audio_metadata_sync, extract_embedded_cover_only, is_audio_ext, probe_media_tags,
-    MetadataUpdate,
+    apply_audio_metadata_sync, extract_embedded_cover_only, inspect_audio_for_ytm_scan,
+    is_audio_ext, probe_media_tags, resolve_cover_input, MetadataUpdate,
 };
 use crate::usb::{
     assert_path_in_usb_drives, get_next_usb_track_number, is_ignored_entry, list_usb_drives,
@@ -139,9 +139,15 @@ pub struct JobRecord {
     pub tx: broadcast::Sender<JobStatusResponse>,
 }
 
+pub struct YtmScanRecord {
+    pub snapshot: UsbYtmScanSnapshot,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
 #[derive(Clone, Default)]
 pub struct JobManager {
     jobs: Arc<Mutex<HashMap<String, JobRecord>>>,
+    ytm_scans: Arc<Mutex<HashMap<String, YtmScanRecord>>>,
 }
 
 fn now_secs() -> f64 {
@@ -1756,6 +1762,7 @@ impl JobManager {
                         genre: probed_tags.genre,
                         track: probed_tags.track,
                         cover_bytes,
+                        source_url: None,
                     };
                     let _ = apply_audio_metadata_sync(&tmp_out_meta, update);
 
@@ -1881,6 +1888,972 @@ impl JobManager {
             }
         });
     }
+
+    pub fn create_usb_ytm_scan(&self, req: UsbYtmScanRequest) -> Result<UsbYtmScanSnapshot, String> {
+        let drives = list_usb_drives();
+        self.create_usb_ytm_scan_in(req, &drives)
+    }
+
+    pub fn create_usb_ytm_scan_in(
+        &self,
+        req: UsbYtmScanRequest,
+        drives: &[UsbDriveInfo],
+    ) -> Result<UsbYtmScanSnapshot, String> {
+        let drive = resolve_usb_drive_in(&req.root, drives)?;
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        let mut push_unique = |p: PathBuf| {
+            let key = clean_windows_prefix(&p).to_ascii_lowercase();
+            if seen.insert(key) {
+                candidates.push(p);
+            }
+        };
+
+        if let Some(paths) = req.paths.as_ref().filter(|v| !v.is_empty()) {
+            for raw in paths {
+                let p = PathBuf::from(raw);
+                let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if p.is_file()
+                    && !is_ignored_entry(fname)
+                    && is_audio_ext(p.extension().and_then(|s| s.to_str()).unwrap_or(""))
+                {
+                    if let Ok(res) = assert_path_in_usb_drives(&p, &drive.root_path, false, drives) {
+                        push_unique(res);
+                    }
+                }
+            }
+        } else {
+            let target_dir = resolve_usb_rel_path_in(
+                &drive.root_path,
+                req.target_rel.as_deref().unwrap_or(""),
+                drives,
+            )?;
+            if !target_dir.is_dir() {
+                return Err("NOTFOUND:La carpeta seleccionada no existe en la USB.".into());
+            }
+            if req.include_subfolders {
+                for entry in walkdir::WalkDir::new(&target_dir)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_entry(|e| {
+                        let name = e.file_name().to_string_lossy();
+                        !is_ignored_entry(&name)
+                    })
+                    .flatten()
+                {
+                    let p = entry.path();
+                    if p.is_file()
+                        && is_audio_ext(p.extension().and_then(|s| s.to_str()).unwrap_or(""))
+                    {
+                        if let Ok(res) = assert_path_in_usb_drives(p, &drive.root_path, false, drives) {
+                            push_unique(res);
+                        }
+                    }
+                }
+            } else if let Ok(rd) = fs::read_dir(&target_dir) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                    if p.is_file()
+                        && !is_ignored_entry(fname)
+                        && is_audio_ext(p.extension().and_then(|s| s.to_str()).unwrap_or(""))
+                    {
+                        if let Ok(res) = assert_path_in_usb_drives(&p, &drive.root_path, false, drives) {
+                            push_unique(res);
+                        }
+                    }
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| a.to_string_lossy().to_lowercase().cmp(&b.to_string_lossy().to_lowercase()));
+
+        let scan_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let total = candidates.len();
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let snapshot = UsbYtmScanSnapshot {
+            scan_id: scan_id.clone(),
+            status: if total == 0 { "completed".into() } else { "scanning".into() },
+            stage: if total == 0 {
+                "No se encontraron pistas de audio en esta ubicación.".into()
+            } else {
+                format!("Escaneando 0 de {total} pistas...")
+            },
+            total,
+            scanned: 0,
+            detected_count: 0,
+            official_count: 0,
+            not_found_count: 0,
+            items: Vec::new(),
+            error: None,
+        };
+
+        {
+            let mut guard = self.ytm_scans.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.len() >= 12 {
+                let oldest_key = guard.keys().next().cloned();
+                if let Some(k) = oldest_key {
+                    guard.remove(&k);
+                }
+            }
+            guard.insert(
+                scan_id.clone(),
+                YtmScanRecord {
+                    snapshot: snapshot.clone(),
+                    cancel_flag: cancel_flag.clone(),
+                },
+            );
+        }
+
+        if total > 0 {
+            let manager = self.clone();
+            let sid = scan_id.clone();
+            let root_norm = drive.root_path.clone();
+            tokio::spawn(async move {
+                manager.run_usb_ytm_scan(sid, root_norm, candidates, cancel_flag).await;
+            });
+        }
+
+        Ok(snapshot)
+    }
+
+    pub fn get_usb_ytm_scan(&self, scan_id: &str) -> Option<UsbYtmScanSnapshot> {
+        let guard = self.ytm_scans.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(scan_id).map(|r| r.snapshot.clone())
+    }
+
+    pub fn cancel_usb_ytm_scan(&self, scan_id: &str) -> Option<UsbYtmScanSnapshot> {
+        let mut guard = self.ytm_scans.lock().unwrap_or_else(|e| e.into_inner());
+        let rec = guard.get_mut(scan_id)?;
+        rec.cancel_flag.store(true, Ordering::SeqCst);
+        if rec.snapshot.status == "scanning" {
+            rec.snapshot.status = "cancelled".into();
+            rec.snapshot.stage = "Escaneo detenido.".into();
+        }
+        Some(rec.snapshot.clone())
+    }
+
+    async fn run_usb_ytm_scan(
+        self,
+        scan_id: String,
+        root_path: String,
+        files: Vec<PathBuf>,
+        cancel_flag: Arc<AtomicBool>,
+    ) {
+        let total = files.len();
+        let sem = Arc::new(Semaphore::new(6.min(total.max(1))));
+        let root_pb = PathBuf::from(&root_path);
+
+        let mut handles = Vec::with_capacity(total);
+        for path in files {
+            let sem = sem.clone();
+            let manager = self.clone();
+            let sid = scan_id.clone();
+            let cancel_flag = cancel_flag.clone();
+            let root_pb = root_pb.clone();
+
+            handles.push(tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                let p_clone = path.clone();
+                let inspection = tokio::task::spawn_blocking(move || inspect_audio_for_ytm_scan(&p_clone))
+                    .await
+                    .unwrap_or_default();
+
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                let file_name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("pista")
+                    .to_string();
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("pista")
+                    .to_string();
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let rel_path = path
+                    .strip_prefix(&root_pb)
+                    .ok()
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| file_name.clone());
+
+                let local_dur = inspection.tags.duration.map(|d| d.round() as u64);
+                let local_signals = crate::ytmusic::detect_local_video_signals(
+                    &stem,
+                    inspection.tags.title.as_deref(),
+                    inspection.tags.artist.as_deref(),
+                    inspection.cover_dims,
+                );
+
+                let embedded_check = if let Some(ref vid) = inspection.embedded_youtube_id {
+                    crate::ytmusic::inspect_ytm_video_id(vid).await
+                } else {
+                    None
+                };
+
+                let matched = if let Some(ref chk) = embedded_check {
+                    if chk.is_atv {
+                        None
+                    } else if let Some(ref cp) = chk.counterpart {
+                        Some(cp.clone())
+                    } else {
+                        let (q_title, q_artist) = crate::ytmusic::clean_query_parts(
+                            &stem,
+                            chk.title.as_deref().or(inspection.tags.title.as_deref()),
+                            chk.artist.as_deref().or(inspection.tags.artist.as_deref()),
+                        );
+                        crate::ytmusic::search_official_audio_by_metadata(
+                            &q_title,
+                            &q_artist,
+                            chk.duration.or(local_dur),
+                        )
+                        .await
+                    }
+                } else {
+                    let (q_title, q_artist) = crate::ytmusic::clean_query_parts(
+                        &stem,
+                        inspection.tags.title.as_deref(),
+                        inspection.tags.artist.as_deref(),
+                    );
+                    crate::ytmusic::search_official_audio_by_metadata(&q_title, &q_artist, local_dur)
+                        .await
+                };
+
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                let (status, confidence, reasons) = crate::ytmusic::classify_usb_track_against_ytm(
+                    &local_signals,
+                    local_dur,
+                    embedded_check.as_ref(),
+                    matched.as_ref(),
+                );
+
+                let item = UsbYtmScanItem {
+                    path: clean_windows_prefix(&path),
+                    rel_path,
+                    filename: file_name.clone(),
+                    ext,
+                    title: inspection.tags.title,
+                    artist: inspection.tags.artist,
+                    duration: local_dur,
+                    cover_width: inspection.cover_dims.map(|(w, _)| w),
+                    cover_height: inspection.cover_dims.map(|(_, h)| h),
+                    embedded_youtube_id: inspection.embedded_youtube_id,
+                    status: status.clone(),
+                    confidence,
+                    reasons,
+                    match_video_id: matched.as_ref().map(|m| m.video_id.clone()),
+                    match_url: matched.as_ref().map(|m| m.url.clone()),
+                    match_title: matched.as_ref().map(|m| m.title.clone()),
+                    match_artist: matched.as_ref().and_then(|m| m.artist.clone()),
+                    match_album: matched.as_ref().and_then(|m| m.album.clone()),
+                    match_duration: matched.as_ref().and_then(|m| m.duration),
+                    match_thumbnail: matched.as_ref().and_then(|m| m.square_thumbnail.clone()),
+                    match_score: matched.as_ref().map(|m| (m.score * 100.0).round() / 100.0),
+                };
+
+                let mut guard = manager.ytm_scans.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(rec) = guard.get_mut(&sid) {
+                    rec.snapshot.scanned += 1;
+                    match status.as_str() {
+                        "video_detected" => rec.snapshot.detected_count += 1,
+                        "already_official" => rec.snapshot.official_count += 1,
+                        _ => rec.snapshot.not_found_count += 1,
+                    }
+                    rec.snapshot.stage = format!(
+                        "Escaneando {} de {total} · {file_name}",
+                        rec.snapshot.scanned
+                    );
+                    rec.snapshot.items.push(item);
+                }
+            }));
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+
+        let mut guard = self.ytm_scans.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(rec) = guard.get_mut(&scan_id) {
+            if cancel_flag.load(Ordering::SeqCst) {
+                rec.snapshot.status = "cancelled".into();
+                rec.snapshot.stage = format!(
+                    "Escaneo detenido ({}/{} revisadas · {} videos detectados).",
+                    rec.snapshot.scanned, total, rec.snapshot.detected_count
+                );
+            } else {
+                rec.snapshot.items.sort_by(|a, b| {
+                    let rank = |s: &str| match s {
+                        "video_detected" => 0,
+                        "not_found" => 1,
+                        _ => 2,
+                    };
+                    rank(&a.status)
+                        .cmp(&rank(&b.status))
+                        .then_with(|| a.rel_path.to_lowercase().cmp(&b.rel_path.to_lowercase()))
+                });
+                rec.snapshot.status = "completed".into();
+                rec.snapshot.stage = format!(
+                    "Listo: {} video(s) detectados · {} ya oficiales · {} sin coincidencia.",
+                    rec.snapshot.detected_count,
+                    rec.snapshot.official_count,
+                    rec.snapshot.not_found_count
+                );
+            }
+        }
+    }
+
+    pub fn create_usb_ytm_replace_job(
+        &self,
+        req: UsbYtmReplaceRequest,
+    ) -> Result<JobStatusResponse, String> {
+        let drives = list_usb_drives();
+        let drive = resolve_usb_drive_in(&req.root, &drives)?;
+        if !drive.writable {
+            return Err("PERMISSION:La memoria USB está protegida contra escritura.".into());
+        }
+        if req.items.is_empty() {
+            return Err("No seleccionaste ninguna canción para reemplazar.".into());
+        }
+        let target_fmt = req.audio_format.trim().to_ascii_lowercase();
+        if !matches!(target_fmt.as_str(), "keep" | "mp3" | "m4a" | "opus" | "flac" | "wav") {
+            return Err(format!("Formato no soportado: {target_fmt}"));
+        }
+        let bitrate = if matches!(req.audio_bitrate, 96 | 128 | 192 | 256 | 320) {
+            req.audio_bitrate
+        } else {
+            192
+        };
+
+        let mut validated: Vec<(PathBuf, UsbYtmReplaceItem)> = Vec::new();
+        for item in req.items {
+            let p = PathBuf::from(&item.path);
+            let resolved = assert_path_in_usb_drives(&p, &drive.root_path, false, &drives)?;
+            if !resolved.is_file() {
+                continue;
+            }
+            let url = validate_url(&item.ytm_url)?;
+            if crate::ytmusic::extract_youtube_video_id(&url).is_none() {
+                return Err(format!("URL de YouTube Music inválida: {url}"));
+            }
+            let mut clean_item = item;
+            clean_item.ytm_url = url;
+            validated.push((resolved, clean_item));
+        }
+        if validated.is_empty() {
+            return Err("Los archivos seleccionados ya no existen en la USB.".into());
+        }
+
+        let job_id = Uuid::new_v4().simple().to_string()[..12].to_string();
+        let total = validated.len();
+        let quality_label = if target_fmt == "keep" {
+            format!("YT Music oficial · Formato original ({bitrate} kbps)")
+        } else if matches!(target_fmt.as_str(), "flac" | "wav") {
+            format!("YT Music oficial → {} (Sin pérdida)", target_fmt.to_ascii_uppercase())
+        } else {
+            format!("YT Music oficial → {} ({bitrate} kbps)", target_fmt.to_ascii_uppercase())
+        };
+        let (tx, _rx) = broadcast::channel(256);
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let snapshot = JobStatusResponse {
+            job_id: job_id.clone(),
+            status: "downloading".into(),
+            stage: format!("Preparando reemplazo de {total} canción(es) con YT Music oficial..."),
+            percent: 0.0,
+            speed: None,
+            eta: None,
+            downloaded_bytes: None,
+            total_bytes: None,
+            filename: None,
+            filesize: None,
+            saved_path: Some(drive.root_path.clone()),
+            title: Some(format!("YT Music oficial ({total} pistas)")),
+            mode: "audio".into(),
+            quality_label,
+            error: None,
+            created_at: now_secs(),
+            is_playlist: total > 1,
+            completed_items: 0,
+            total_items: total,
+        };
+
+        {
+            let mut guard = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(
+                job_id.clone(),
+                JobRecord {
+                    snapshot: snapshot.clone(),
+                    output_path: Some(PathBuf::from(&drive.root_path)),
+                    cancel_flag: cancel_flag.clone(),
+                    tx,
+                },
+            );
+        }
+
+        let manager = self.clone();
+        let job_id_bg = job_id.clone();
+        let root_str = drive.root_path.clone();
+        let car_safe = req.car_safe;
+        let preserve_numbering = req.preserve_numbering;
+        tokio::spawn(async move {
+            manager
+                .run_usb_ytm_replace_job(
+                    job_id_bg,
+                    root_str,
+                    validated,
+                    target_fmt,
+                    bitrate,
+                    car_safe,
+                    preserve_numbering,
+                    cancel_flag,
+                )
+                .await;
+        });
+
+        Ok(snapshot)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_usb_ytm_replace_job(
+        self,
+        job_id: String,
+        root_path: String,
+        items: Vec<(PathBuf, UsbYtmReplaceItem)>,
+        target_fmt: String,
+        bitrate: u32,
+        car_safe: bool,
+        preserve_numbering: bool,
+        cancel_flag: Arc<AtomicBool>,
+    ) {
+        let Some(ytdlp) = resolve_binary("yt-dlp") else {
+            self.update_job(&job_id, |rec| {
+                rec.snapshot.status = "error".into();
+                rec.snapshot.stage = "Falta yt-dlp".into();
+                rec.snapshot.error = Some("No se encontró yt-dlp para descargar desde YouTube Music.".into());
+            });
+            return;
+        };
+        let deno_path = resolve_binary("deno");
+        let ffmpeg_dir = resolve_binary("ffmpeg").and_then(|p| p.parent().map(Path::to_path_buf));
+        let cookie_args = resolve_ytdlp_cookie_args();
+
+        let total = items.len();
+        let job_dir = temp_downloads_dir().join(format!("ytm_rep_{job_id}"));
+        if let Err(e) = fs::create_dir_all(&job_dir) {
+            self.update_job(&job_id, |rec| {
+                rec.snapshot.status = "error".into();
+                rec.snapshot.stage = "Error preparando carpeta temporal".into();
+                rec.snapshot.error = Some(e.to_string());
+            });
+            return;
+        }
+
+        let sem = Arc::new(Semaphore::new(4.min(total.max(1))));
+        let usb_write_lock = Arc::new(Mutex::new(()));
+        let done_ok = Arc::new(AtomicUsize::new(0));
+        let done_fail = Arc::new(AtomicUsize::new(0));
+        let total_bytes_written = Arc::new(AtomicU64::new(0));
+        let first_written: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
+        let mut handles = Vec::with_capacity(total);
+        for (slot_idx, (src_path, item)) in items.into_iter().enumerate() {
+            let sem = sem.clone();
+            let manager = self.clone();
+            let job_id = job_id.clone();
+            let ytdlp = ytdlp.clone();
+            let deno_path = deno_path.clone();
+            let ffmpeg_dir = ffmpeg_dir.clone();
+            let cookie_args = cookie_args.clone();
+            let job_dir = job_dir.clone();
+            let target_fmt = target_fmt.clone();
+            let usb_write_lock = usb_write_lock.clone();
+            let done_ok = done_ok.clone();
+            let done_fail = done_fail.clone();
+            let total_bytes_written = total_bytes_written.clone();
+            let first_written = first_written.clone();
+            let last_err = last_err.clone();
+            let cancel_flag = cancel_flag.clone();
+
+            handles.push(tokio::spawn(async move {
+                let Ok(_permit) = sem.acquire_owned().await else {
+                    return;
+                };
+                if cancel_flag.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                let orig_name = src_path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("pista")
+                    .to_string();
+                let orig_ext = src_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("mp3")
+                    .to_ascii_lowercase();
+                let out_ext = if target_fmt == "keep" {
+                    if is_audio_ext(&orig_ext) { orig_ext.clone() } else { "mp3".into() }
+                } else {
+                    target_fmt.clone()
+                };
+
+                let slot_dir = job_dir.join(format!("r_{slot_idx}"));
+                let _ = fs::create_dir_all(&slot_dir);
+                let fmt_selector = build_usb_audio_format_selector(&out_ext);
+                let q = if matches!(out_ext.as_str(), "flac" | "wav") {
+                    "0".to_string()
+                } else {
+                    format!("{bitrate}K")
+                };
+
+                let mut exit_ok = false;
+                let mut track_errs = Arc::new(Mutex::new(Vec::<String>::new()));
+
+                for attempt in 0..2 {
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        let _ = fs::remove_dir_all(&slot_dir);
+                        return;
+                    }
+                    let use_cookies = attempt == 0 && !cookie_args.is_empty();
+                    let mut cmd = tokio::process::Command::new(&ytdlp);
+                    cmd.args([
+                        "--newline",
+                        "--no-warnings",
+                        "--no-playlist",
+                        "--windows-filenames",
+                        "--force-overwrites",
+                        "--retries",
+                        "3",
+                        "--fragment-retries",
+                        "3",
+                        "--socket-timeout",
+                        "25",
+                        "--concurrent-fragments",
+                        "4",
+                    ]);
+                    if let Some(deno) = &deno_path {
+                        cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
+                    }
+                    if let Some(ff) = &ffmpeg_dir {
+                        cmd.args(["--ffmpeg-location", &ff.to_string_lossy()]);
+                    }
+                    if use_cookies {
+                        cmd.args(&cookie_args);
+                    }
+                    cmd.args([
+                        "-o",
+                        &slot_dir.join("track.%(ext)s").to_string_lossy(),
+                        "-f",
+                        fmt_selector,
+                        "-x",
+                        "--audio-format",
+                        &out_ext,
+                        "--audio-quality",
+                        &q,
+                        "--write-info-json",
+                        "--write-thumbnail",
+                    ])
+                    .arg(&item.ytm_url)
+                    .env("PYTHONUTF8", "1")
+                    .env("PYTHONIOENCODING", "utf-8:replace")
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::piped());
+                    hide_tokio_console_if_windows(&mut cmd);
+
+                    let Ok(mut child) = cmd.spawn() else {
+                        *last_err.lock().unwrap_or_else(|e| e.into_inner()) =
+                            Some("No se pudo iniciar yt-dlp.".into());
+                        let _ = fs::remove_dir_all(&slot_dir);
+                        done_fail.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    };
+
+                    let stderr = child.stderr.take();
+                    track_errs = Arc::new(Mutex::new(Vec::<String>::new()));
+                    let te_clone = track_errs.clone();
+                    let stderr_task = tokio::spawn(async move {
+                        if let Some(se) = stderr {
+                            let mut reader = BufReader::new(se);
+                            let mut buf = Vec::new();
+                            while let Ok(Some(line)) = read_lossy_line(&mut reader, &mut buf).await {
+                                let t = line.trim().to_string();
+                                if !t.is_empty() {
+                                    te_clone.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+                                }
+                            }
+                        }
+                    });
+
+                    let status = child.wait().await;
+                    let _ = stderr_task.await;
+                    if cancel_flag.load(Ordering::SeqCst) {
+                        let _ = fs::remove_dir_all(&slot_dir);
+                        return;
+                    }
+                    exit_ok = status.map(|s| s.success()).unwrap_or(false);
+                    if exit_ok {
+                        break;
+                    }
+                    let joined = track_errs.lock().unwrap_or_else(|e| e.into_inner()).join("\n");
+                    if use_cookies && is_cookie_extraction_error(&joined) {
+                        continue;
+                    }
+                    break;
+                }
+
+                if !exit_ok {
+                    let g = track_errs.lock().unwrap_or_else(|e| e.into_inner());
+                    let msg = g
+                        .iter()
+                        .rfind(|l| l.contains("ERROR:"))
+                        .or_else(|| g.last())
+                        .cloned()
+                        .unwrap_or_else(|| format!("No se pudo descargar reemplazo para {orig_name}."));
+                    *last_err.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                    let _ = fs::remove_dir_all(&slot_dir);
+                    let f = done_fail.fetch_add(1, Ordering::SeqCst) + 1;
+                    let ok_n = done_ok.load(Ordering::SeqCst);
+                    let pct = ((ok_n + f) as f64 / total as f64 * 100.0).min(99.0);
+                    manager.update_job(&job_id, |rec| {
+                        rec.snapshot.completed_items = ok_n;
+                        rec.snapshot.percent = pct;
+                        rec.snapshot.stage = format!("Reemplazando {} de {total} · {orig_name} (error)", ok_n + f);
+                    });
+                    return;
+                }
+
+                let sq_cover = resolve_cover_input(item.ytm_thumbnail.as_deref(), None)
+                    .await
+                    .ok()
+                    .flatten();
+
+                let slot_dir_b = slot_dir.clone();
+                let src_b = src_path.clone();
+                let item_b = item.clone();
+                let out_ext_b = out_ext.clone();
+                let usb_lock_b = usb_write_lock.clone();
+
+                let write_res: Result<(PathBuf, u64), String> = tokio::task::spawn_blocking(move || {
+                    let found = find_output_files(&slot_dir_b)?;
+                    let audio_file = found
+                        .into_iter()
+                        .find(|p| {
+                            p.extension()
+                                .and_then(|s| s.to_str())
+                                .map(is_audio_ext)
+                                .unwrap_or(false)
+                        })
+                        .ok_or_else(|| "No se generó archivo de audio válido.".to_string())?;
+
+                    let entries: Vec<PathBuf> = fs::read_dir(&slot_dir_b)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.is_file())
+                        .collect();
+                    let info_val = entries
+                        .iter()
+                        .find(|p| {
+                            p.file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.ends_with(".info.json"))
+                                .unwrap_or(false)
+                        })
+                        .and_then(|p| fs::read_to_string(p).ok())
+                        .and_then(|txt| serde_json::from_str::<serde_json::Value>(&txt).ok())
+                        .unwrap_or(serde_json::Value::Null);
+
+                    let thumb_exts: HashSet<&str> = ["jpg", "jpeg", "png", "webp"].into_iter().collect();
+                    let local_cover = sq_cover.or_else(|| {
+                        entries
+                            .iter()
+                            .find(|p| {
+                                p.extension()
+                                    .and_then(|s| s.to_str())
+                                    .map(|e| thumb_exts.contains(e.to_ascii_lowercase().as_str()))
+                                    .unwrap_or(false)
+                            })
+                            .and_then(|p| fs::read(p).ok().map(|b| (b, String::new())))
+                    });
+
+                    let orig_stem = src_b.file_stem().and_then(|s| s.to_str()).unwrap_or("pista");
+                    let old_tags = probe_media_tags(&src_b);
+                    let mut upd = build_metadata_from_info_json(&info_val, orig_stem, None, local_cover);
+                    if let Some(t) = item_b.ytm_title.as_deref().filter(|s| !s.trim().is_empty()) {
+                        upd.title = Some(t.trim().to_string());
+                    }
+                    if let Some(a) = item_b.ytm_artist.as_deref().filter(|s| !s.trim().is_empty()) {
+                        upd.artist = Some(a.trim().to_string());
+                    }
+                    if let Some(al) = item_b.ytm_album.as_deref().filter(|s| !s.trim().is_empty()) {
+                        upd.album = Some(al.trim().to_string());
+                    }
+                    if upd.track.is_none() {
+                        upd.track = old_tags.track;
+                    }
+                    upd.source_url = Some(item_b.ytm_url.clone());
+
+                    let clean_title = upd
+                        .title
+                        .clone()
+                        .unwrap_or_else(|| strip_track_number_prefix(orig_stem));
+                    let clean_artist = upd.artist.clone().unwrap_or_default();
+                    let _ = apply_audio_metadata_sync(&audio_file, upd);
+
+                    let prefix = if preserve_numbering {
+                        crate::ytmusic::extract_track_number_prefix(orig_stem).unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+                    let base_name = if !clean_artist.is_empty() && !clean_title.to_lowercase().contains(&clean_artist.to_lowercase()) {
+                        format!("{prefix}{clean_artist} - {clean_title}.{out_ext_b}")
+                    } else {
+                        format!("{prefix}{clean_title}.{out_ext_b}")
+                    };
+                    let desired_name = sanitize_usb_name(&base_name, false, car_safe, 90);
+                    let parent = src_b
+                        .parent()
+                        .ok_or_else(|| "No se pudo resolver la carpeta original.".to_string())?;
+
+                    let _g = usb_lock_b.lock().unwrap_or_else(|e| e.into_inner());
+                    let tmp_dest = parent.join(format!(".exclaim_ytm_{}.tmp.{out_ext_b}", Uuid::new_v4().simple()));
+                    let copy_res: Result<u64, String> = (|| {
+                        let sf = File::open(&audio_file).map_err(|e| e.to_string())?;
+                        let df = File::create(&tmp_dest).map_err(|e| e.to_string())?;
+                        let mut reader = StdBufReader::with_capacity(256 * 1024, sf);
+                        let mut writer = StdBufWriter::with_capacity(256 * 1024, df);
+                        let bytes = std::io::copy(&mut reader, &mut writer).map_err(|e| e.to_string())?;
+                        writer.flush().map_err(|e| e.to_string())?;
+                        Ok(bytes)
+                    })();
+                    let written_len = match copy_res {
+                        Ok(n) if n > 0 => n,
+                        Ok(_) => {
+                            let _ = fs::remove_file(&tmp_dest);
+                            return Err("El archivo descargado quedó vacío.".into());
+                        }
+                        Err(e) => {
+                            let _ = fs::remove_file(&tmp_dest);
+                            return Err(e);
+                        }
+                    };
+
+                    if src_b.exists() {
+                        fs::remove_file(&src_b).map_err(|e| {
+                            let _ = fs::remove_file(&tmp_dest);
+                            format!("No se pudo reemplazar el archivo original: {e}")
+                        })?;
+                    }
+
+                    let mut final_dest = parent.join(&desired_name);
+                    if final_dest.exists() {
+                        let np = Path::new(&desired_name);
+                        let st = np.file_stem().and_then(|s| s.to_str()).unwrap_or("pista");
+                        let ex = np.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
+                        let mut idx = 1usize;
+                        while parent.join(format!("{st} ({idx}){ex}")).exists() {
+                            idx += 1;
+                        }
+                        final_dest = parent.join(format!("{st} ({idx}){ex}"));
+                    }
+                    fs::rename(&tmp_dest, &final_dest).map_err(|e| e.to_string())?;
+                    Ok((final_dest, written_len))
+                })
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r);
+
+                let _ = fs::remove_dir_all(&slot_dir);
+
+                match write_res {
+                    Ok((written, sz)) => {
+                        total_bytes_written.fetch_add(sz, Ordering::SeqCst);
+                        {
+                            let mut fw = first_written.lock().unwrap_or_else(|e| e.into_inner());
+                            if fw.is_none() {
+                                *fw = Some(written);
+                            }
+                        }
+                        let ok_n = done_ok.fetch_add(1, Ordering::SeqCst) + 1;
+                        let f = done_fail.load(Ordering::SeqCst);
+                        let pct = ((ok_n + f) as f64 / total as f64 * 100.0).min(99.0);
+                        manager.update_job(&job_id, |rec| {
+                            rec.snapshot.completed_items = ok_n;
+                            rec.snapshot.percent = pct;
+                            rec.snapshot.stage = format!("Reemplazando {} de {total} · {orig_name}", ok_n + f);
+                        });
+                    }
+                    Err(err) => {
+                        *last_err.lock().unwrap_or_else(|e| e.into_inner()) = Some(err);
+                        let f = done_fail.fetch_add(1, Ordering::SeqCst) + 1;
+                        let ok_n = done_ok.load(Ordering::SeqCst);
+                        let pct = ((ok_n + f) as f64 / total as f64 * 100.0).min(99.0);
+                        manager.update_job(&job_id, |rec| {
+                            rec.snapshot.completed_items = ok_n;
+                            rec.snapshot.percent = pct;
+                            rec.snapshot.stage = format!("Reemplazando {} de {total} · {orig_name} (error)", ok_n + f);
+                        });
+                    }
+                }
+            }));
+        }
+
+        for h in handles {
+            let _ = h.await;
+        }
+        let _ = fs::remove_dir_all(&job_dir);
+
+        if cancel_flag.load(Ordering::SeqCst) {
+            self.update_job(&job_id, |rec| {
+                rec.snapshot.status = "cancelled".into();
+                rec.snapshot.stage = "Reemplazo cancelado".into();
+            });
+            return;
+        }
+
+        let ok_n = done_ok.load(Ordering::SeqCst);
+        let fail_n = done_fail.load(Ordering::SeqCst);
+        let bytes = total_bytes_written.load(Ordering::SeqCst);
+        let saved_ref = first_written
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&root_path));
+
+        if ok_n == 0 && fail_n > 0 {
+            let err_msg = last_err
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| "No se pudo reemplazar ninguna canción.".into());
+            self.update_job(&job_id, |rec| {
+                rec.snapshot.status = "error".into();
+                rec.snapshot.stage = "Error reemplazando canciones".into();
+                rec.snapshot.error = Some(err_msg);
+            });
+            return;
+        }
+
+        let mut summary = format!("¡{ok_n} canción(es) actualizadas a YouTube Music oficial!");
+        if fail_n > 0 {
+            summary.push_str(&format!(" · {fail_n} con error"));
+        }
+        self.update_job(&job_id, |rec| {
+            rec.snapshot.status = "completed".into();
+            rec.snapshot.stage = summary;
+            rec.snapshot.percent = 100.0;
+            rec.snapshot.eta = Some(0);
+            rec.snapshot.completed_items = ok_n;
+            rec.snapshot.filesize = Some(bytes);
+            rec.snapshot.saved_path = Some(clean_windows_prefix(&saved_ref));
+            rec.output_path = Some(saved_ref);
+        });
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsbYtmScanRequest {
+    pub root: String,
+    #[serde(default)]
+    pub target_rel: Option<String>,
+    #[serde(default)]
+    pub paths: Option<Vec<String>>,
+    #[serde(default)]
+    pub include_subfolders: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsbYtmScanItem {
+    pub path: String,
+    pub rel_path: String,
+    pub filename: String,
+    pub ext: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub duration: Option<u64>,
+    pub cover_width: Option<u32>,
+    pub cover_height: Option<u32>,
+    pub embedded_youtube_id: Option<String>,
+    pub status: String,
+    pub confidence: String,
+    pub reasons: Vec<String>,
+    pub match_video_id: Option<String>,
+    pub match_url: Option<String>,
+    pub match_title: Option<String>,
+    pub match_artist: Option<String>,
+    pub match_album: Option<String>,
+    pub match_duration: Option<u64>,
+    pub match_thumbnail: Option<String>,
+    pub match_score: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UsbYtmScanSnapshot {
+    pub scan_id: String,
+    pub status: String,
+    pub stage: String,
+    pub total: usize,
+    pub scanned: usize,
+    pub detected_count: usize,
+    pub official_count: usize,
+    pub not_found_count: usize,
+    pub items: Vec<UsbYtmScanItem>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsbYtmReplaceItem {
+    pub path: String,
+    pub ytm_url: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub ytm_video_id: Option<String>,
+    #[serde(default)]
+    pub ytm_title: Option<String>,
+    #[serde(default)]
+    pub ytm_artist: Option<String>,
+    #[serde(default)]
+    pub ytm_album: Option<String>,
+    #[serde(default)]
+    pub ytm_thumbnail: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct UsbYtmReplaceRequest {
+    pub root: String,
+    pub items: Vec<UsbYtmReplaceItem>,
+    #[serde(default = "default_keep_format")]
+    pub audio_format: String,
+    #[serde(default = "default_bitrate")]
+    pub audio_bitrate: u32,
+    #[serde(default)]
+    pub car_safe: bool,
+    #[serde(default = "default_true")]
+    pub preserve_numbering: bool,
+}
+
+fn default_keep_format() -> String {
+    "keep".into()
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2003,6 +2976,7 @@ pub(crate) fn build_metadata_from_info_json(
         genre,
         track,
         cover_bytes,
+        source_url: non_empty("webpage_url"),
     }
 }
 

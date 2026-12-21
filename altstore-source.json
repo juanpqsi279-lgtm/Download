@@ -20,12 +20,20 @@
       "iconURL": "https://raw.githubusercontent.com/juanpqsi279-lgtm/Download/main/static/icon.png",
       "tintColor": "#0A84FF",
       "category": "utilities",
-      "version": "2.0.0",
-      "versionDate": "2026-12-16T02:26:59Z",
-      "versionDescription": "Nos pasamos a Rust en Windows y Linux: hasta 3x menos memoria RAM, arranque instantáneo, grabación USB Turbo 4x mucho más rápida que descargar en PC y copiar, más aceleración de fragmentos en Android e iOS.",
-      "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.0.0/Download-v2.0.0-ios.ipa",
-      "size": 18000000,
+      "version": "2.1.0",
+      "versionDate": "2026-12-21T23:33:48Z",
+      "versionDescription": "Descarga directa de audios oficiales de estudio de YouTube Music, detector y reemplazador Videos→YT Music para memorias USB, cookies para Premium (256 kbps), aleatorización real Sattolo, convertidor de formato por lotes y mejoras de rendimiento.",
+      "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.1.0/Download-v2.1.0-ios.ipa",
+      "size": 25700000,
       "versions": [
+        {
+          "version": "2.1.0",
+          "date": "2026-12-21T23:33:48Z",
+          "localizedDescription": "Descarga directa de audios oficiales de estudio de YouTube Music, detector y reemplazador Videos→YT Music para memorias USB, cookies para Premium (256 kbps), aleatorización real Sattolo, convertidor de formato por lotes y mejoras de rendimiento.",
+          "downloadURL": "https://github.com/juanpqsi279-lgtm/Download/releases/download/v2.1.0/Download-v2.1.0-ios.ipa",
+          "size": 25700000,
+          "minOSVersion": "15.0"
+        },
         {
           "version": "2.0.0",
           "date": "2026-12-16T02:26:59Z",

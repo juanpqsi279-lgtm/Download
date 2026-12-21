@@ -249,6 +249,7 @@ mod tests {
                 genre: Some("Synth".into()),
                 track: Some("1/5".into()),
                 cover_bytes: Some((cov_bytes, "image/jpeg".into())),
+                source_url: None,
             },
         )
         .unwrap();
@@ -722,5 +723,98 @@ mod tests {
         assert_eq!(tags.artist.as_deref(), Some("Convert Artist"));
         assert_eq!(tags.album.as_deref(), Some("Convert Album"));
         assert!(tags.has_cover, "Embedded cover lost during conversion");
+    }
+
+    #[test]
+    fn test_ytm_usb_video_detection_and_cover_dimensions() {
+        use crate::metadata::probe_image_dimensions;
+        use crate::ytmusic::{
+            classify_usb_track_against_ytm, clean_query_parts, detect_local_video_signals,
+            extract_track_number_prefix, YtmIdCheck, YtmSearchCandidate,
+        };
+
+        // Synthetic 16:9 PNG header (1280x720)
+        let mut png_16_9 = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        png_16_9.extend_from_slice(&13u32.to_be_bytes());
+        png_16_9.extend_from_slice(b"IHDR");
+        png_16_9.extend_from_slice(&1280u32.to_be_bytes());
+        png_16_9.extend_from_slice(&720u32.to_be_bytes());
+        assert_eq!(probe_image_dimensions(&png_16_9), Some((1280, 720)));
+
+        // Synthetic 1:1 JPEG SOF0 header (600x600)
+        let jpg_sq = vec![
+            0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x11, 0x08,
+            0x02, 0x58, // height = 600
+            0x02, 0x58, // width = 600
+            0x03, 0x01, 0x22, 0x00, 0x02, 0x11, 0x01, 0x03, 0x11, 0x01,
+        ];
+        assert_eq!(probe_image_dimensions(&jpg_sq), Some((600, 600)));
+
+        assert_eq!(extract_track_number_prefix("04 - Luis Fonsi - Despacito").as_deref(), Some("04 - "));
+        assert_eq!(extract_track_number_prefix("Despacito"), None);
+
+        let (qt, qa) = clean_query_parts(
+            "04 - LuisFonsiVEVO - Despacito (Video Oficial)",
+            None,
+            None,
+        );
+        assert_eq!(qa, "Luis Fonsi");
+        assert_eq!(qt, "Despacito");
+
+        // Keeps real variants like (Remix)
+        let (qt_r, qa_r) = clean_query_parts(
+            "Despacito (Remix) (Official Video)",
+            Some("Despacito (Remix) (Official Video)"),
+            Some("Luis Fonsi"),
+        );
+        assert_eq!(qa_r, "Luis Fonsi");
+        assert!(qt_r.to_lowercase().contains("remix"));
+
+        let vid_sigs = detect_local_video_signals(
+            "01 - Despacito (Video Oficial)",
+            Some("Despacito (Video Oficial)"),
+            Some("LuisFonsiVEVO"),
+            Some((1280, 720)),
+        );
+        assert!(vid_sigs.iter().any(|(c, _)| c == "video_title_marker"));
+        assert!(vid_sigs.iter().any(|(c, _)| c == "vevo_artist"));
+        assert!(vid_sigs.iter().any(|(c, _)| c == "landscape_cover"));
+
+        let matched = YtmSearchCandidate {
+            video_id: "FXovf5dsRTw".into(),
+            url: "https://music.youtube.com/watch?v=FXovf5dsRTw".into(),
+            title: "Despacito".into(),
+            artist: Some("Luis Fonsi".into()),
+            album: Some("VIDA".into()),
+            duration: Some(228),
+            square_thumbnail: None,
+            score: 0.96,
+        };
+        let (st, conf, reasons) = classify_usb_track_against_ytm(&vid_sigs, Some(281), None, Some(&matched));
+        assert_eq!(st, "video_detected");
+        assert_eq!(conf, "high");
+        assert!(reasons.iter().any(|r| r.contains("+53s")));
+
+        // Clean 1:1 track with matching duration -> already_official
+        let clean_sigs = detect_local_video_signals("Despacito", Some("Despacito"), Some("Luis Fonsi"), Some((600, 600)));
+        let (st2, _, _) = classify_usb_track_against_ytm(&clean_sigs, Some(229), None, Some(&matched));
+        assert_eq!(st2, "already_official");
+
+        // Embedded ATV ID short-circuits as already_official
+        let atv_check = YtmIdCheck {
+            video_id: "FXovf5dsRTw".into(),
+            is_atv: true,
+            title: Some("Despacito".into()),
+            artist: Some("Luis Fonsi".into()),
+            duration: Some(228),
+            square_thumbnail: None,
+            counterpart: None,
+        };
+        let (st3, _, _) = classify_usb_track_against_ytm(&vid_sigs, Some(281), Some(&atv_check), None);
+        assert_eq!(st3, "already_official");
+
+        // No match -> not_found
+        let (st4, _, _) = classify_usb_track_against_ytm(&vid_sigs, Some(281), None, None);
+        assert_eq!(st4, "not_found");
     }
 }

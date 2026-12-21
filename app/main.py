@@ -84,6 +84,8 @@ from app.schemas import (
     UsbMoveRequest,
     UsbOrganizeRequest,
     UsbRenameRequest,
+    UsbYtmReplaceRequest,
+    UsbYtmScanRequest,
 )
 from app.updater import check_app_update, download_and_apply_app_update, update_ytdlp_engine
 from app.usb_service import (
@@ -853,6 +855,43 @@ async def api_usb_convert(req: AudioConvertRequest) -> JobStatusResponse:
     try:
         req_usb = req.model_copy(update={"scope": "usb"})
         job = job_manager.create_convert_job(req_usb)
+        return job.to_response()
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/ytmusic-scan")
+async def api_usb_ytm_scan_start(req: UsbYtmScanRequest) -> dict[str, object]:
+    _require_desktop_usb()
+    try:
+        return job_manager.create_usb_ytm_scan(req)
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.get("/api/usb/ytmusic-scan/{scan_id}")
+async def api_usb_ytm_scan_status(scan_id: str) -> dict[str, object]:
+    _require_desktop_usb()
+    snap = job_manager.get_usb_ytm_scan(scan_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado.")
+    return snap
+
+
+@app.post("/api/usb/ytmusic-scan/{scan_id}/cancel")
+async def api_usb_ytm_scan_cancel(scan_id: str) -> dict[str, object]:
+    _require_desktop_usb()
+    snap = job_manager.cancel_usb_ytm_scan(scan_id)
+    if snap is None:
+        raise HTTPException(status_code=404, detail="Escaneo no encontrado.")
+    return snap
+
+
+@app.post("/api/usb/ytmusic-replace")
+async def api_usb_ytm_replace(req: UsbYtmReplaceRequest) -> JobStatusResponse:
+    _require_desktop_usb()
+    try:
+        job = job_manager.create_usb_ytm_replace_job(req)
         return job.to_response()
     except Exception as exc:
         _raise_usb_http_error(exc)

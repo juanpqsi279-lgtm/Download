@@ -29,7 +29,13 @@ from app.media_service import (
     move_to_unique_destination,
     sanitize_folder_name,
 )
-from app.schemas import AudioConvertRequest, DownloadRequest, JobStatusResponse
+from app.schemas import (
+    AudioConvertRequest,
+    DownloadRequest,
+    JobStatusResponse,
+    UsbYtmReplaceRequest,
+    UsbYtmScanRequest,
+)
 
 TERMINAL_STATUSES = {"completed", "error", "cancelled"}
 
@@ -1097,6 +1103,539 @@ class JobManager:
             completed_items=done_ok,
             filesize=total_bytes,
             saved_path=saved_ref,
+            output_path=first_written,
+        )
+
+    def create_usb_ytm_scan(self, req: UsbYtmScanRequest) -> dict[str, Any]:
+        """Start an async 6-worker USB scan detecting tracks downloaded from official videos."""
+        import os
+        from app.library_service import AUDIO_EXTS
+        from app.usb_service import (
+            _is_ignored_entry,
+            assert_path_in_usb,
+            resolve_usb_drive,
+            resolve_usb_rel_path,
+        )
+
+        drive = resolve_usb_drive(req.root)
+        drive_root = str(drive["root_path"])
+        candidates: list[Path] = []
+        seen: set[str] = set()
+
+        def _push(p: Path) -> None:
+            key = str(p.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                candidates.append(p.resolve())
+
+        if req.paths:
+            for raw in req.paths:
+                p = Path(raw)
+                assert_path_in_usb(p, drive_root)
+                if p.is_file() and not _is_ignored_entry(p) and p.suffix.lower() in AUDIO_EXTS:
+                    _push(p)
+        else:
+            target_dir = resolve_usb_rel_path(drive_root, req.target_rel or "")
+            if not target_dir.is_dir():
+                raise FileNotFoundError("La carpeta seleccionada no existe en la USB.")
+            if req.include_subfolders:
+                for dirpath, dirnames, filenames in os.walk(target_dir, followlinks=False):
+                    cur = Path(dirpath)
+                    dirnames[:] = [d for d in dirnames if not _is_ignored_entry(cur / d)]
+                    for fname in filenames:
+                        cand = cur / fname
+                        if not _is_ignored_entry(cand) and cand.suffix.lower() in AUDIO_EXTS:
+                            try:
+                                assert_path_in_usb(cand, drive_root)
+                                _push(cand)
+                            except PermissionError:
+                                continue
+            else:
+                for cand in target_dir.iterdir():
+                    if cand.is_file() and not _is_ignored_entry(cand) and cand.suffix.lower() in AUDIO_EXTS:
+                        try:
+                            assert_path_in_usb(cand, drive_root)
+                            _push(cand)
+                        except PermissionError:
+                            continue
+
+        candidates.sort(key=lambda p: str(p).lower())
+        scan_id = uuid.uuid4().hex[:12]
+        total = len(candidates)
+        cancel_ev = threading.Event()
+        snapshot: dict[str, Any] = {
+            "scan_id": scan_id,
+            "status": "completed" if total == 0 else "scanning",
+            "stage": (
+                "No se encontraron pistas de audio en esta ubicación."
+                if total == 0
+                else f"Escaneando 0 de {total} pistas..."
+            ),
+            "total": total,
+            "scanned": 0,
+            "detected_count": 0,
+            "official_count": 0,
+            "not_found_count": 0,
+            "items": [],
+            "error": None,
+        }
+
+        if not hasattr(self, "_ytm_scans"):
+            self._ytm_scans: dict[str, tuple[dict[str, Any], threading.Event]] = {}
+        with self._lock:
+            if len(self._ytm_scans) >= 12:
+                oldest = next(iter(self._ytm_scans))
+                self._ytm_scans.pop(oldest, None)
+            self._ytm_scans[scan_id] = (snapshot, cancel_ev)
+
+        if total > 0:
+            self._executor.submit(self._run_usb_ytm_scan, scan_id, drive_root, candidates, cancel_ev)
+
+        return dict(snapshot, items=list(snapshot["items"]))
+
+    def get_usb_ytm_scan(self, scan_id: str) -> dict[str, Any] | None:
+        if not hasattr(self, "_ytm_scans"):
+            return None
+        with self._lock:
+            rec = self._ytm_scans.get(scan_id)
+            if not rec:
+                return None
+            snap = rec[0]
+            return dict(snap, items=list(snap["items"]))
+
+    def cancel_usb_ytm_scan(self, scan_id: str) -> dict[str, Any] | None:
+        if not hasattr(self, "_ytm_scans"):
+            return None
+        with self._lock:
+            rec = self._ytm_scans.get(scan_id)
+            if not rec:
+                return None
+            snap, ev = rec
+            ev.set()
+            if snap["status"] == "scanning":
+                snap["status"] = "cancelled"
+                snap["stage"] = "Escaneo detenido."
+            return dict(snap, items=list(snap["items"]))
+
+    def _run_usb_ytm_scan(
+        self,
+        scan_id: str,
+        root_path: str,
+        files: list[Path],
+        cancel_ev: threading.Event,
+    ) -> None:
+        from app.usb_service import inspect_audio_for_ytm_scan
+        from app.ytmusic_service import (
+            classify_usb_track_against_ytm,
+            clean_query_parts,
+            detect_local_video_signals,
+            inspect_ytm_video_id,
+            search_official_audio_by_metadata,
+        )
+
+        root_pb = Path(root_path).resolve()
+        total = len(files)
+
+        def _scan_one(path: Path) -> None:
+            if cancel_ev.is_set():
+                return
+            try:
+                info = inspect_audio_for_ytm_scan(path)
+                if cancel_ev.is_set():
+                    return
+                stem = path.stem
+                cover_dims = info.get("cover_dims")
+                local_dur = info.get("duration")
+                embedded_id = info.get("embedded_youtube_id")
+                try:
+                    rel_path = str(path.resolve().relative_to(root_pb)).replace("\\", "/")
+                except Exception:
+                    rel_path = path.name
+
+                signals = detect_local_video_signals(stem, info.get("title"), info.get("artist"), cover_dims)
+                id_check = inspect_ytm_video_id(embedded_id) if embedded_id else None
+
+                if id_check is not None:
+                    if id_check.is_atv:
+                        matched = None
+                    elif id_check.counterpart is not None:
+                        matched = id_check.counterpart
+                    else:
+                        qt, qa = clean_query_parts(
+                            stem,
+                            id_check.title or info.get("title"),
+                            id_check.artist or info.get("artist"),
+                        )
+                        matched = search_official_audio_by_metadata(qt, qa, id_check.duration or local_dur)
+                else:
+                    qt, qa = clean_query_parts(stem, info.get("title"), info.get("artist"))
+                    matched = search_official_audio_by_metadata(qt, qa, local_dur)
+
+                if cancel_ev.is_set():
+                    return
+
+                status, confidence, reasons = classify_usb_track_against_ytm(
+                    signals, local_dur, id_check, matched
+                )
+                item: dict[str, Any] = {
+                    "path": str(path),
+                    "rel_path": rel_path,
+                    "filename": path.name,
+                    "ext": path.suffix.lower().lstrip("."),
+                    "title": info.get("title"),
+                    "artist": info.get("artist"),
+                    "duration": local_dur,
+                    "cover_width": cover_dims[0] if cover_dims else None,
+                    "cover_height": cover_dims[1] if cover_dims else None,
+                    "embedded_youtube_id": embedded_id,
+                    "status": status,
+                    "confidence": confidence,
+                    "reasons": reasons,
+                    "match_video_id": matched.video_id if matched else None,
+                    "match_url": matched.url if matched else None,
+                    "match_title": matched.title if matched else None,
+                    "match_artist": matched.artist if matched else None,
+                    "match_album": matched.album if matched else None,
+                    "match_duration": matched.duration if matched else None,
+                    "match_thumbnail": matched.square_thumbnail if matched else None,
+                    "match_score": round(matched.score, 2) if matched else None,
+                }
+            except Exception as exc:
+                status = "not_found"
+                item = {
+                    "path": str(path),
+                    "rel_path": path.name,
+                    "filename": path.name,
+                    "ext": path.suffix.lower().lstrip("."),
+                    "title": None,
+                    "artist": None,
+                    "duration": None,
+                    "cover_width": None,
+                    "cover_height": None,
+                    "embedded_youtube_id": None,
+                    "status": status,
+                    "confidence": "low",
+                    "reasons": [f"Error analizando: {exc}"],
+                    "match_video_id": None,
+                    "match_url": None,
+                    "match_title": None,
+                    "match_artist": None,
+                    "match_album": None,
+                    "match_duration": None,
+                    "match_thumbnail": None,
+                    "match_score": None,
+                }
+
+            with self._lock:
+                rec = self._ytm_scans.get(scan_id)
+                if not rec:
+                    return
+                snap = rec[0]
+                snap["scanned"] += 1
+                if status == "video_detected":
+                    snap["detected_count"] += 1
+                elif status == "already_official":
+                    snap["official_count"] += 1
+                else:
+                    snap["not_found_count"] += 1
+                snap["stage"] = f"Escaneando {snap['scanned']} de {total} · {path.name}"
+                snap["items"].append(item)
+
+        with ThreadPoolExecutor(max_workers=min(6, max(1, total))) as pool:
+            list(pool.map(_scan_one, files))
+
+        with self._lock:
+            rec = self._ytm_scans.get(scan_id)
+            if not rec:
+                return
+            snap = rec[0]
+            if cancel_ev.is_set():
+                snap["status"] = "cancelled"
+                snap["stage"] = (
+                    f"Escaneo detenido ({snap['scanned']}/{total} revisadas · "
+                    f"{snap['detected_count']} videos detectados)."
+                )
+            else:
+                order = {"video_detected": 0, "not_found": 1, "already_official": 2}
+                snap["items"].sort(key=lambda x: (order.get(x["status"], 3), x["rel_path"].lower()))
+                snap["status"] = "completed"
+                snap["stage"] = (
+                    f"Listo: {snap['detected_count']} video(s) detectados · "
+                    f"{snap['official_count']} ya oficiales · "
+                    f"{snap['not_found_count']} sin coincidencia."
+                )
+
+    def create_usb_ytm_replace_job(self, req: UsbYtmReplaceRequest) -> JobState:
+        """Create and launch a 4-worker parallel job replacing USB video tracks with YT Music ATV audio."""
+        from app.media_service import validate_url
+        from app.usb_service import assert_path_in_usb, resolve_usb_drive
+        from app.ytmusic_service import extract_youtube_video_id
+
+        drive = resolve_usb_drive(req.root)
+        if not drive["writable"]:
+            raise PermissionError("La memoria USB está protegida contra escritura.")
+        root_str = str(drive["root_path"])
+
+        validated: list[tuple[Path, Any]] = []
+        for item in req.items:
+            p = assert_path_in_usb(item.path, root_str)
+            if not p.is_file():
+                continue
+            url = validate_url(item.ytm_url)
+            if not extract_youtube_video_id(url):
+                raise ValueError(f"URL de YouTube Music inválida: {url}")
+            validated.append((p, item.model_copy(update={"ytm_url": url})))
+
+        if not validated:
+            raise ValueError("Los archivos seleccionados ya no existen en la USB.")
+
+        job_id = uuid.uuid4().hex[:12]
+        job_dir = DOWNLOADS_DIR / f"ytm_rep_{job_id}"
+        job_dir.mkdir(parents=True, exist_ok=True)
+        fmt = req.audio_format
+        quality_label = (
+            f"YT Music oficial · Formato original ({req.audio_bitrate} kbps)"
+            if fmt == "keep"
+            else (
+                f"YT Music oficial → {fmt.upper()} (Sin pérdida)"
+                if fmt in {"flac", "wav"}
+                else f"YT Music oficial → {fmt.upper()} ({req.audio_bitrate} kbps)"
+            )
+        )
+        dummy_req = DownloadRequest(
+            url="https://music.youtube.com/replace",
+            mode="audio",
+            audio_format="mp3" if fmt == "keep" else fmt,  # type: ignore[arg-type]
+            audio_bitrate=req.audio_bitrate,
+            is_playlist=len(validated) > 1,
+            usb_drive_root=root_str,
+        )
+        job = JobState(
+            job_id=job_id,
+            request=dummy_req,
+            job_dir=job_dir,
+            mode="audio",
+            quality_label=quality_label,
+            title=f"YT Music oficial ({len(validated)} pistas)",
+            status="downloading",
+            stage=f"Preparando reemplazo de {len(validated)} canción(es) con YT Music oficial...",
+            is_persistent_file=True,
+            is_playlist=len(validated) > 1,
+            total_items=len(validated),
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+
+        self._executor.submit(
+            self._run_usb_ytm_replace_job,
+            job_id,
+            root_str,
+            job_dir,
+            validated,
+            fmt,
+            req.audio_bitrate,
+            req.car_safe,
+            req.preserve_numbering,
+            job.cancel_event,
+        )
+        return job
+
+    def _run_usb_ytm_replace_job(
+        self,
+        job_id: str,
+        root_str: str,
+        job_dir: Path,
+        items: list[tuple[Path, Any]],
+        target_fmt: str,
+        bitrate: int,
+        car_safe: bool,
+        preserve_numbering: bool,
+        cancel_event: threading.Event,
+    ) -> None:
+        from app.config import is_cookie_extraction_error, resolve_ytdlp_cookie_config
+        from app.library_service import (
+            AUDIO_EXTS,
+            _apply_audio_metadata_core,
+            _invalidate_caches_for,
+            _probe_tags_mutagen,
+        )
+        from app.usb_service import sanitize_usb_filename
+        from app.ytmusic_service import extract_track_number_prefix
+
+        total = len(items)
+        usb_lock = threading.Lock()
+        count_lock = threading.Lock()
+        done_ok = 0
+        done_fail = 0
+        total_bytes = 0
+        first_written: Path | None = None
+        last_err: str | None = None
+
+        def _replace_one(pair: tuple[int, tuple[Path, Any]]) -> None:
+            nonlocal done_ok, done_fail, total_bytes, first_written, last_err
+            idx, (src, item) = pair
+            if cancel_event.is_set():
+                return
+            slot_dir = job_dir / f"r_{idx}"
+            slot_dir.mkdir(parents=True, exist_ok=True)
+            orig_ext = src.suffix.lower().lstrip(".")
+            out_ext = (
+                (orig_ext if f".{orig_ext}" in AUDIO_EXTS else "mp3")
+                if target_fmt == "keep"
+                else target_fmt
+            )
+
+            try:
+                old_meta = _probe_tags_mutagen(src) or {}
+                dummy = DownloadRequest(
+                    url=item.ytm_url,
+                    mode="audio",
+                    audio_format=out_ext,  # type: ignore[arg-type]
+                    audio_bitrate=bitrate,  # type: ignore[arg-type]
+                    embed_metadata=True,
+                )
+                cookie_cfg = resolve_ytdlp_cookie_config()
+                for attempt in range(2):
+                    opts = build_download_ydl_opts(dummy, slot_dir, lambda _d: None)
+                    opts["noplaylist"] = True
+                    opts["outtmpl"] = str(slot_dir / "track.%(ext)s")
+                    if attempt == 1 or not cookie_cfg:
+                        opts.pop("cookiesfrombrowser", None)
+                        opts.pop("cookiefile", None)
+                    try:
+                        with YoutubeDL(opts) as ydl:
+                            ydl.download([item.ytm_url])
+                        break
+                    except Exception as exc:
+                        if attempt == 0 and cookie_cfg and is_cookie_extraction_error(exc):
+                            continue
+                        raise
+
+                if cancel_event.is_set():
+                    return
+
+                outputs = [
+                    p
+                    for p in find_output_files(slot_dir)
+                    if p.suffix.lower() in AUDIO_EXTS
+                ]
+                if not outputs:
+                    raise RuntimeError("No se generó archivo de audio válido.")
+                audio_file = outputs[0]
+
+                _apply_audio_metadata_core(
+                    audio_file,
+                    title=item.ytm_title,
+                    artist=item.ytm_artist,
+                    album=item.ytm_album,
+                    track=old_meta.get("track"),
+                    cover_url=item.ytm_thumbnail,
+                    allow_sidecar_fallback=False,
+                    source="usb",
+                )
+
+                clean_title = (item.ytm_title or "").strip() or src.stem
+                clean_artist = (item.ytm_artist or "").strip()
+                prefix = (extract_track_number_prefix(src.stem) or "") if preserve_numbering else ""
+                if clean_artist and clean_artist.lower() not in clean_title.lower():
+                    raw_name = f"{prefix}{clean_artist} - {clean_title}.{out_ext}"
+                else:
+                    raw_name = f"{prefix}{clean_title}.{out_ext}"
+                desired_name = sanitize_usb_filename(raw_name, is_dir=False, car_safe=car_safe, max_stem=90)
+                parent = src.parent
+
+                with usb_lock:
+                    tmp_dest = parent / f".exclaim_ytm_{uuid.uuid4().hex}.tmp.{out_ext}"
+                    try:
+                        with open(audio_file, "rb") as rf, open(tmp_dest, "wb") as wf:
+                            while True:
+                                chunk = rf.read(256 * 1024)
+                                if not chunk:
+                                    break
+                                wf.write(chunk)
+                            wf.flush()
+                        if not tmp_dest.is_file() or tmp_dest.stat().st_size == 0:
+                            tmp_dest.unlink(missing_ok=True)
+                            raise RuntimeError("El archivo descargado quedó vacío.")
+                        sz = tmp_dest.stat().st_size
+                        if src.exists():
+                            src.unlink()
+                            _invalidate_caches_for(src)
+                        final_dest = parent / desired_name
+                        if final_dest.exists():
+                            stem = Path(desired_name).stem
+                            ext = Path(desired_name).suffix
+                            n = 1
+                            while (parent / f"{stem} ({n}){ext}").exists():
+                                n += 1
+                            final_dest = parent / f"{stem} ({n}){ext}"
+                        tmp_dest.replace(final_dest)
+                        _invalidate_caches_for(final_dest)
+                    except Exception:
+                        tmp_dest.unlink(missing_ok=True)
+                        raise
+
+                with count_lock:
+                    done_ok += 1
+                    total_bytes += sz
+                    if first_written is None:
+                        first_written = final_dest
+                    cur_ok, cur_fail = done_ok, done_fail
+                self._update_job(
+                    job_id,
+                    status="downloading",
+                    completed_items=cur_ok,
+                    percent=min(99.0, (cur_ok + cur_fail) / total * 100.0),
+                    stage=f"Reemplazando {cur_ok + cur_fail} de {total} · {src.name}",
+                )
+            except Exception as exc:
+                with count_lock:
+                    done_fail += 1
+                    last_err = str(exc)
+                    cur_ok, cur_fail = done_ok, done_fail
+                self._update_job(
+                    job_id,
+                    status="downloading",
+                    completed_items=cur_ok,
+                    percent=min(99.0, (cur_ok + cur_fail) / total * 100.0),
+                    stage=f"Reemplazando {cur_ok + cur_fail} de {total} · {src.name} (error)",
+                )
+            finally:
+                shutil.rmtree(slot_dir, ignore_errors=True)
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, max(1, total))) as pool:
+                list(pool.map(_replace_one, enumerate(items)))
+        finally:
+            shutil.rmtree(job_dir, ignore_errors=True)
+
+        if cancel_event.is_set():
+            self._update_job(job_id, force_notify=True, status="cancelled", stage="Reemplazo cancelado")
+            return
+
+        if done_ok == 0 and done_fail > 0:
+            self._update_job(
+                job_id,
+                force_notify=True,
+                status="error",
+                stage="Error reemplazando canciones",
+                error=last_err or "No se pudo reemplazar ninguna canción.",
+            )
+            return
+
+        summary = f"¡{done_ok} canción(es) actualizadas a YouTube Music oficial!"
+        if done_fail > 0:
+            summary += f" · {done_fail} con error"
+        self._update_job(
+            job_id,
+            force_notify=True,
+            status="completed",
+            stage=summary,
+            percent=100.0,
+            eta=0,
+            completed_items=done_ok,
+            filesize=total_bytes,
+            saved_path=str(first_written or root_str),
             output_path=first_written,
         )
 

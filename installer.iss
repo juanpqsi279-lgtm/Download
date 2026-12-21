@@ -1,5 +1,5 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "2.1.0-beta.1"
+  #define MyAppVersion "2.1.0"
 #endif
 #define MyAppName "!Download"
 #define MyAppPublisher "Juan Corporation"

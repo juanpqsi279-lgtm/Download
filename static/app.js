@@ -4,16 +4,17 @@
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
   const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
-  const FALLBACK_APP_VERSION = "2.1.0-beta.1";
+  const FALLBACK_APP_VERSION = "2.1.0";
 
   const WHATS_NEW_HISTORY = [
     {
-      version: "2.1.0-beta.1",
-      title: "Beta: Audio oficial de YouTube Music, Cookies Premium, Desarreglo USB y Convertidor",
-      summary: "Resolución automática a audios oficiales de estudio de YouTube Music, cookies del navegador / cookies.txt para 256 kbps, aleatorización real Sattolo en USB y convertidor de formato por lotes sin volver a descargar.",
+      version: "2.1.0",
+      title: "Audio oficial de YouTube Music, Videos → YT Music, Cookies Premium, Desarreglo USB y Convertidor",
+      summary: "Descarga directo el audio oficial de estudio de YouTube Music, detecta y reemplaza canciones de videos en tu USB, usa cookies para 256 kbps, aleatoriza con algoritmo Sattolo y convierte formatos por lotes sin volver a descargar.",
       highlights: [
         "Audio oficial de estudio de YouTube Music: resuelve enlaces y playlists de videos musicales a su versión oficial Art Track (ATV) en Windows, Linux, Android e iOS.",
-        "Cookies del navegador y cookies.txt en Ajustes: soporte para YouTube Music Premium (256 kbps / itag 141) con detector integrado y reintento automático si falla la extracción del navegador.",
+        "Detector y reemplazador Videos → YT Music en Modo USB: identifica canciones descargadas de videos oficiales (origen en metadatos, portada 16:9, título/VEVO y duración distinta vs estudio) y las reemplaza en paralelo por audio oficial con carátula 1:1 conservando carpeta y numeración.",
+        "Cookies del navegador y cookies.txt en Ajustes: soporte para YouTube Music Premium (256 kbps / itag 141) con detector integrado y reintento automático si el navegador bloquea la base de cookies.",
         "Aleatorizar orden en Modo USB: nuevo botón con algoritmo de desarreglo Sattolo (0 posiciones fijas) y reordenamiento físico FAT32 para bocinas y autoestéreos.",
         "Convertidor de formato de audio por lotes: cambia canciones ya descargadas en USB o Biblioteca entre MP3, M4A, FLAC, OPUS y WAV sin volver a descargar, conservando metadatos y carátulas reales.",
         "Auditoría integral y optimizaciones: exploración USB ~2x más rápida, soporte de playlists de hasta 1,000 pistas y limpieza automática de temporales (.exclaim_* y ytm_batch.txt).",

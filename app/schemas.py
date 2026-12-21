@@ -254,3 +254,29 @@ class UsbMetadataApplyRequest(BaseModel):
 
 class UsbEjectRequest(BaseModel):
     root: str = Field(..., min_length=1, max_length=512)
+
+
+class UsbYtmScanRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    target_rel: str = Field(default="", max_length=512)
+    paths: list[str] | None = Field(default=None, max_length=2000)
+    include_subfolders: bool = False
+
+
+class UsbYtmReplaceItem(BaseModel):
+    path: str = Field(..., min_length=1, max_length=1024)
+    ytm_url: str = Field(..., min_length=1, max_length=2048)
+    ytm_video_id: str | None = Field(default=None, max_length=32)
+    ytm_title: str | None = Field(default=None, max_length=300)
+    ytm_artist: str | None = Field(default=None, max_length=300)
+    ytm_album: str | None = Field(default=None, max_length=300)
+    ytm_thumbnail: str | None = Field(default=None, max_length=2048)
+
+
+class UsbYtmReplaceRequest(BaseModel):
+    root: str = Field(..., min_length=1, max_length=512)
+    items: list[UsbYtmReplaceItem] = Field(..., min_length=1, max_length=1000)
+    audio_format: Literal["keep", "mp3", "m4a", "opus", "flac", "wav"] = "keep"
+    audio_bitrate: Literal[96, 128, 192, 256, 320] = 192
+    car_safe: bool = False
+    preserve_numbering: bool = True

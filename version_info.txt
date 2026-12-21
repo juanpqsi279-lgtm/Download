@@ -23,7 +23,7 @@ VSVersionInfo(
             StringStruct(u'LegalCopyright', u'Copyright (c) 2026 Juan Corporation'),
             StringStruct(u'OriginalFilename', u'!Download.exe'),
             StringStruct(u'ProductName', u'!Download'),
-            StringStruct(u'ProductVersion', u'2.1.0-beta.1')
+            StringStruct(u'ProductVersion', u'2.1.0')
           ]
         )
       ]

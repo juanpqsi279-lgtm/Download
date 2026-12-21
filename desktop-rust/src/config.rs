@@ -12,7 +12,7 @@ use std::os::windows::process::CommandExt;
 
 pub const APP_NAME: &str = "!Download";
 pub const APP_DEVELOPER: &str = "Juan Corporation";
-pub const APP_VERSION: &str = "2.1.0-beta.1";
+pub const APP_VERSION: &str = "2.1.0";
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;

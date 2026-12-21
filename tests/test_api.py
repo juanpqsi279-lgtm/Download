@@ -828,7 +828,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     import subprocess
     import sys
 
-    assert APP_VERSION == "2.1.0-beta.1"
+    assert APP_VERSION == "2.1.0"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -852,7 +852,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["2.1.0-beta.1", "2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["2.1.0", "2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -866,7 +866,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     altstore_json = json.loads(altstore_text)
     assert "oto music" not in altstore_text.lower()
     assert "liquid glass" not in altstore_text.lower()
-    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
+    assert [v["version"] for v in altstore_json["apps"][0]["versions"]] == ["2.1.0", "2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0"]
 
     out_json = tmp_path / "altstore.json"
     out_body = tmp_path / "body.md"
@@ -876,7 +876,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v2.1.0-beta.1",
+            "v2.1.0",
             "--size",
             "123456",
             "--existing",
@@ -894,11 +894,11 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "2.1.0-beta.1"
+    assert generated["apps"][0]["versions"][0]["version"] == "2.1.0"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "2.1.0-beta.1" in out_title.read_text(encoding="utf-8")
-    assert "2.1.0-beta.1" in out_body.read_text(encoding="utf-8")
+    assert "2.1.0" in out_title.read_text(encoding="utf-8")
+    assert "2.1.0" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
@@ -1836,6 +1836,147 @@ def test_usb_and_library_batch_audio_convert_preserves_tags(tmp_path: Path, monk
         (s.get("disposition") or {}).get("attached_pic") == 1 or s.get("codec_type") == "video"
         for s in (probe.get("streams") or [])
     )
+
+
+def test_usb_ytmusic_scan_and_replace_security(tmp_path: Path, monkeypatch) -> None:
+    import struct
+    import time
+    import zlib
+    import shutil
+    import subprocess
+    from app import main as app_main
+    from app import usb_service, ytmusic_service
+    from app.library_service import _apply_audio_metadata_core
+
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        from app.config import resolve_binary
+        ffmpeg = str(resolve_binary("ffmpeg") or "")
+    if not ffmpeg:
+        pytest.skip("ffmpeg no disponible")
+
+    def _make_png(w: int, h: int) -> bytes:
+        def _chunk(ctype: bytes, data: bytes) -> bytes:
+            return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xFFFFFFFF)
+        raw_row = b"\x00" + b"\x20\x60\xc0" * w
+        ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+        return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw_row * h)) + _chunk(b"IEND", b"")
+
+    usb_root = tmp_path / "usb_ytm"
+    usb_root.mkdir()
+    outside = tmp_path / "outside.mp3"
+    outside.write_bytes(b"0000")
+
+    vid_mp3 = usb_root / "04 - Luis Fonsi - Despacito (Video Oficial).mp3"
+    ok_mp3 = usb_root / "05 - Clean Song.mp3"
+    for p, dur in ((vid_mp3, "10"), (ok_mp3, "2")):
+        subprocess.run(
+            [ffmpeg, "-y", "-f", "lavfi", "-i", f"sine=frequency=440:duration={dur}", "-c:a", "libmp3lame", "-b:a", "128k", str(p)],
+            check=True,
+            capture_output=True,
+        )
+
+    import base64
+    _apply_audio_metadata_core(
+        vid_mp3,
+        title="Despacito (Video Oficial)",
+        artist="LuisFonsiVEVO",
+        cover_base64="data:image/png;base64," + base64.b64encode(_make_png(320, 180)).decode("ascii"),
+        allow_sidecar_fallback=False,
+        source="usb",
+    )
+    _apply_audio_metadata_core(
+        ok_mp3,
+        title="Clean Song",
+        artist="Studio Artist",
+        cover_base64="data:image/png;base64," + base64.b64encode(_make_png(120, 120)).decode("ascii"),
+        allow_sidecar_fallback=False,
+        source="usb",
+    )
+
+    fake_drive = {
+        "id": "fake_usb_ytm",
+        "root_path": str(usb_root.resolve()),
+        "label": "USB",
+        "display_name": "USB",
+        "filesystem": "FAT32",
+        "total_bytes": 1_000_000_000,
+        "free_bytes": 900_000_000,
+        "used_bytes": 100_000_000,
+        "used_percent": 10.0,
+        "writable": True,
+        "device": "",
+    }
+    monkeypatch.setattr(usb_service, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setattr(app_main, "is_desktop_mode", lambda: True)
+
+    def _fake_search(title: str, artist: str = "", duration_secs: int | None = None):
+        if "despacito" in title.lower():
+            return ytmusic_service.YtmSearchCandidate(
+                video_id="FXovf5dsRTw",
+                url="https://music.youtube.com/watch?v=FXovf5dsRTw",
+                title="Despacito",
+                artist="Luis Fonsi",
+                album="VIDA",
+                duration=2,
+                square_thumbnail=None,
+                score=0.95,
+            )
+        return ytmusic_service.YtmSearchCandidate(
+            video_id="BSTsnWoslP4",
+            url="https://music.youtube.com/watch?v=BSTsnWoslP4",
+            title="Clean Song",
+            artist="Studio Artist",
+            album="Studio Album",
+            duration=2,
+            square_thumbnail=None,
+            score=0.97,
+        )
+
+    monkeypatch.setattr(ytmusic_service, "search_official_audio_by_metadata", _fake_search)
+
+    assert ytmusic_service.probe_image_dimensions(_make_png(320, 180)) == (320, 180)
+    assert ytmusic_service.extract_track_number_prefix("04 - Despacito") == "04 - "
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/usb/ytmusic-scan",
+        json={"root": str(usb_root), "target_rel": "", "include_subfolders": False},
+    )
+    assert resp.status_code == 200, resp.text
+    scan_id = resp.json()["scan_id"]
+
+    snap = resp.json()
+    for _ in range(50):
+        time.sleep(0.05)
+        poll = client.get(f"/api/usb/ytmusic-scan/{scan_id}")
+        assert poll.status_code == 200
+        snap = poll.json()
+        if snap["status"] in {"completed", "cancelled", "error"}:
+            break
+
+    assert snap["status"] == "completed", snap
+    assert snap["detected_count"] == 1
+    assert snap["official_count"] == 1
+    by_name = {it["filename"]: it for it in snap["items"]}
+    vid_item = by_name[vid_mp3.name]
+    ok_item = by_name[ok_mp3.name]
+    assert vid_item["status"] == "video_detected"
+    assert vid_item["confidence"] == "high"
+    assert vid_item["match_video_id"] == "FXovf5dsRTw"
+    assert vid_item["cover_width"] == 320 and vid_item["cover_height"] == 180
+    assert ok_item["status"] == "already_official"
+
+    # Security: reject path outside USB root
+    bad = client.post(
+        "/api/usb/ytmusic-replace",
+        json={
+            "root": str(usb_root),
+            "items": [{"path": str(outside), "ytm_url": "https://music.youtube.com/watch?v=FXovf5dsRTw"}],
+        },
+    )
+    assert bad.status_code in (400, 403), bad.text
+
 
 
 

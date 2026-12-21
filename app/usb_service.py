@@ -1096,3 +1096,60 @@ def eject_usb_drive(drive_root: str) -> dict[str, Any]:
         }
 
     raise RuntimeError("Expulsión USB no compatible en esta plataforma.")
+
+
+def inspect_audio_for_ytm_scan(path: Path) -> dict[str, Any]:
+    """Read tags, duration, cover art dimensions, and any embedded YouTube video ID from an audio file."""
+    from app.library_service import _probe_tags_mutagen, extract_embedded_cover_only
+    from app.ytmusic_service import find_youtube_id_in_text, probe_image_dimensions
+
+    meta = _probe_tags_mutagen(path) or {}
+    cover_dims: tuple[int, int] | None = None
+    embedded_youtube_id: str | None = None
+
+    try:
+        import mutagen  # type: ignore
+
+        mf = mutagen.File(str(path))
+        if mf is not None and getattr(mf, "tags", None) is not None:
+            for key, val in mf.tags.items():
+                if embedded_youtube_id is None:
+                    text_candidates: list[str] = []
+                    if hasattr(val, "url") and isinstance(val.url, str):
+                        text_candidates.append(val.url)
+                    if hasattr(val, "text"):
+                        tv = val.text
+                        if isinstance(tv, (list, tuple)):
+                            text_candidates.extend(str(x) for x in tv)
+                        elif tv is not None:
+                            text_candidates.append(str(tv))
+                    elif isinstance(val, (list, tuple)):
+                        text_candidates.extend(str(x) for x in val)
+                    elif isinstance(val, str):
+                        text_candidates.append(val)
+                    for cand in text_candidates:
+                        found = find_youtube_id_in_text(cand)
+                        if found:
+                            embedded_youtube_id = found
+                            break
+    except Exception:
+        pass
+
+    try:
+        cov = extract_embedded_cover_only(path)
+        if cov and cov[0]:
+            cover_dims = probe_image_dimensions(cov[0])
+    except Exception:
+        pass
+
+    raw_dur = meta.get("duration")
+    dur_int = int(round(float(raw_dur))) if isinstance(raw_dur, (int, float)) and raw_dur > 0 else None
+    return {
+        "title": meta.get("title"),
+        "artist": meta.get("artist"),
+        "album": meta.get("album"),
+        "track": meta.get("track"),
+        "duration": dur_int,
+        "cover_dims": cover_dims,
+        "embedded_youtube_id": embedded_youtube_id,
+    }

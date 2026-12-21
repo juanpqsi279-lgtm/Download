@@ -92,6 +92,7 @@
     usbNewFolderBtn: document.getElementById("usbNewFolderBtn"),
     usbShuffleBtn: document.getElementById("usbShuffleBtn"),
     usbConvertBtn: document.getElementById("usbConvertBtn"),
+    usbYtmUpgradeBtn: document.getElementById("usbYtmUpgradeBtn"),
     usbOrganizeSelect: document.getElementById("usbOrganizeSelect"),
 
     usbPreviewBar: document.getElementById("usbPreviewBar"),
@@ -107,6 +108,7 @@
     usbSelectAllCheck: document.getElementById("usbSelectAllCheck"),
     usbSelectedCountLabel: document.getElementById("usbSelectedCountLabel"),
     usbBatchConvertBtn: document.getElementById("usbBatchConvertBtn"),
+    usbBatchYtmUpgradeBtn: document.getElementById("usbBatchYtmUpgradeBtn"),
     usbBatchTagBtn: document.getElementById("usbBatchTagBtn"),
     usbBatchMoveBtn: document.getElementById("usbBatchMoveBtn"),
     usbBatchDeleteBtn: document.getElementById("usbBatchDeleteBtn"),
@@ -146,6 +148,35 @@
     convProgressStage: document.getElementById("convProgressStage"),
     convCancelBtn: document.getElementById("convCancelBtn"),
     convStartBtn: document.getElementById("convStartBtn"),
+
+    usbYtmUpgradeModal: document.getElementById("usbYtmUpgradeModal"),
+    usbYtmModalSub: document.getElementById("usbYtmModalSub"),
+    closeUsbYtmModalBtn: document.getElementById("closeUsbYtmModalBtn"),
+    usbYtmSubfoldersRow: document.getElementById("usbYtmSubfoldersRow"),
+    usbYtmIncludeSubfolders: document.getElementById("usbYtmIncludeSubfolders"),
+    usbYtmRescanBtn: document.getElementById("usbYtmRescanBtn"),
+    usbYtmScanProgress: document.getElementById("usbYtmScanProgress"),
+    usbYtmScanTitle: document.getElementById("usbYtmScanTitle"),
+    usbYtmScanPercent: document.getElementById("usbYtmScanPercent"),
+    usbYtmScanFill: document.getElementById("usbYtmScanFill"),
+    usbYtmScanStage: document.getElementById("usbYtmScanStage"),
+    usbYtmCancelScanBtn: document.getElementById("usbYtmCancelScanBtn"),
+    usbYtmSummaryBar: document.getElementById("usbYtmSummaryBar"),
+    usbYtmStatDetected: document.getElementById("usbYtmStatDetected"),
+    usbYtmStatOfficial: document.getElementById("usbYtmStatOfficial"),
+    usbYtmStatMissing: document.getElementById("usbYtmStatMissing"),
+    usbYtmFilterPills: document.getElementById("usbYtmFilterPills"),
+    usbYtmSelectDetectedBtn: document.getElementById("usbYtmSelectDetectedBtn"),
+    usbYtmSelectNoneBtn: document.getElementById("usbYtmSelectNoneBtn"),
+    usbYtmResultsList: document.getElementById("usbYtmResultsList"),
+    usbYtmFormatPills: document.getElementById("usbYtmFormatPills"),
+    usbYtmBitrateBlock: document.getElementById("usbYtmBitrateBlock"),
+    usbYtmBitratePills: document.getElementById("usbYtmBitratePills"),
+    usbYtmPreserveNum: document.getElementById("usbYtmPreserveNum"),
+    usbYtmCarSafe: document.getElementById("usbYtmCarSafe"),
+    usbYtmCancelBtn: document.getElementById("usbYtmCancelBtn"),
+    usbYtmReplaceBtn: document.getElementById("usbYtmReplaceBtn"),
+
     usbCopyLibList: document.getElementById("usbCopyLibList"),
     cancelUsbCopyLibBtn: document.getElementById("cancelUsbCopyLibBtn"),
     confirmUsbCopyLibBtn: document.getElementById("confirmUsbCopyLibBtn"),
@@ -1509,6 +1540,422 @@
   if (els.audioConvertModal) {
     els.audioConvertModal.addEventListener("click", (e) => {
       if (e.target === els.audioConvertModal) closeAudioConvertModal();
+    });
+  }
+
+  // ------------------------------------------------------------------
+  // USB Music Video Detector -> Official YouTube Music Replacer
+  // ------------------------------------------------------------------
+  const ytmState = {
+    root: null,
+    targetRel: "",
+    paths: null,
+    scanId: null,
+    pollTimer: null,
+    snapshot: null,
+    selected: new Set(),
+    autoSelected: new Set(),
+    filter: "video_detected",
+    format: "keep",
+    bitrate: 192,
+  };
+
+  function cleanupYtmPoll() {
+    if (ytmState.pollTimer) {
+      clearInterval(ytmState.pollTimer);
+      ytmState.pollTimer = null;
+    }
+  }
+
+  function updateYtmFormatUI() {
+    if (els.usbYtmFormatPills) {
+      els.usbYtmFormatPills.querySelectorAll("[data-ytm-fmt]").forEach((btn) => {
+        btn.classList.toggle("is-selected", btn.getAttribute("data-ytm-fmt") === ytmState.format);
+      });
+    }
+    if (els.usbYtmBitratePills) {
+      els.usbYtmBitratePills.querySelectorAll("[data-ytm-br]").forEach((btn) => {
+        btn.classList.toggle("is-selected", Number(btn.getAttribute("data-ytm-br")) === ytmState.bitrate);
+      });
+    }
+    if (els.usbYtmBitrateBlock) {
+      const lossless = ytmState.format === "flac" || ytmState.format === "wav";
+      els.usbYtmBitrateBlock.hidden = lossless;
+    }
+  }
+
+  function updateYtmReplaceCta() {
+    if (!els.usbYtmReplaceBtn) return;
+    const count = ytmState.selected.size;
+    els.usbYtmReplaceBtn.disabled = count === 0;
+    els.usbYtmReplaceBtn.textContent = count === 1
+      ? "Reemplazar 1 canción por YT Music"
+      : `Reemplazar ${count} canciones por YT Music`;
+  }
+
+  function renderYtmFilterButtons() {
+    if (!els.usbYtmFilterPills) return;
+    els.usbYtmFilterPills.querySelectorAll("[data-ytm-filter]").forEach((btn) => {
+      const active = btn.getAttribute("data-ytm-filter") === ytmState.filter;
+      btn.classList.toggle("apple-blue-pill", active);
+      btn.classList.toggle("apple-secondary-pill", !active);
+    });
+  }
+
+  function renderYtmResults() {
+    const snap = ytmState.snapshot;
+    if (!els.usbYtmResultsList || !snap) return;
+
+    if (els.usbYtmSummaryBar) {
+      els.usbYtmSummaryBar.hidden = snap.scanned === 0 && snap.total === 0;
+    }
+    if (els.usbYtmStatDetected) els.usbYtmStatDetected.textContent = `${snap.detected_count} detectados`;
+    if (els.usbYtmStatOfficial) els.usbYtmStatOfficial.textContent = `${snap.official_count} ya oficiales`;
+    if (els.usbYtmStatMissing) els.usbYtmStatMissing.textContent = `${snap.not_found_count} sin coincidencia`;
+
+    renderYtmFilterButtons();
+    const allItems = Array.isArray(snap.items) ? snap.items : [];
+    const filtered = allItems.filter((item) => {
+      if (ytmState.filter === "all") return true;
+      return item.status === ytmState.filter;
+    });
+
+    if (!filtered.length) {
+      const emptyMsg = snap.status === "scanning"
+        ? "Analizando tus canciones en busca de videos oficiales..."
+        : (ytmState.filter === "video_detected"
+          ? "No se detectaron canciones descargadas de videos oficiales en esta vista."
+          : "No hay pistas en esta categoría.");
+      els.usbYtmResultsList.innerHTML = `<div class="ytm-empty-state">${escapeHtml(emptyMsg)}</div>`;
+      updateYtmReplaceCta();
+      return;
+    }
+
+    const html = filtered.map((item) => {
+      const canReplace = Boolean(item.match_url) && item.status !== "already_official";
+      const checked = canReplace && ytmState.selected.has(item.path) ? "checked" : "";
+      const disabled = canReplace ? "" : "disabled";
+      const statusBadge = item.status === "video_detected"
+        ? `<span class="ytm-badge is-detected">${item.confidence === "high" ? "Video seguro" : "Probable video"}</span>`
+        : item.status === "already_official"
+          ? `<span class="ytm-badge is-official">Ya oficial</span>`
+          : `<span class="ytm-badge is-missing">Sin coincidencia</span>`;
+
+      const reasonsHtml = Array.isArray(item.reasons) && item.reasons.length
+        ? item.reasons.map((r) => `<span class="ytm-reason-chip">${escapeHtml(r)}</span>`).join("")
+        : "";
+
+      const localTitle = item.title || item.filename;
+      const localSub = [
+        item.artist || "",
+        item.duration ? (formatDuration(item.duration) || "") : "",
+        item.ext ? item.ext.toUpperCase() : "",
+      ].filter(Boolean).join(" · ");
+
+      const matchHtml = item.match_url ? `
+        <div class="ytm-match-box">
+          <img class="ytm-match-thumb" src="${escapeHtml(item.match_thumbnail || "/static/icon.png")}" alt="" loading="lazy" onerror="this.src='/static/icon.png'">
+          <div class="ytm-match-meta">
+            <strong>${escapeHtml(item.match_title || localTitle)}</strong>
+            <span>${escapeHtml([item.match_artist || "", item.match_album || "", item.match_duration ? (formatDuration(item.match_duration) || "") : ""].filter(Boolean).join(" · "))}</span>
+          </div>
+        </div>
+      ` : `<div class="ytm-match-box is-empty"><span>${item.status === "already_official" ? "No requiere reemplazo" : "No se encontró pista de estudio segura"}</span></div>`;
+
+      return `
+        <label class="ytm-result-row is-${escapeHtml(item.status)}">
+          <input type="checkbox" class="ytm-row-check" data-ytm-path="${escapeHtml(item.path)}" ${checked} ${disabled}>
+          <div class="ytm-row-body">
+            <div class="ytm-local-col">
+              <div class="ytm-local-top">
+                <strong title="${escapeHtml(item.rel_path)}">${escapeHtml(localTitle)}</strong>
+                ${statusBadge}
+              </div>
+              <span class="ytm-local-sub">${escapeHtml(localSub || item.rel_path)}</span>
+              ${reasonsHtml ? `<div class="ytm-reasons-row">${reasonsHtml}</div>` : ""}
+            </div>
+            <div class="ytm-arrow" aria-hidden="true">→</div>
+            ${matchHtml}
+          </div>
+        </label>
+      `;
+    }).join("");
+
+    els.usbYtmResultsList.innerHTML = html;
+    updateYtmReplaceCta();
+  }
+
+  function applyYtmScanSnapshot(snap) {
+    if (!snap) return;
+    ytmState.snapshot = snap;
+    const items = Array.isArray(snap.items) ? snap.items : [];
+    items.forEach((item) => {
+      if (item.status === "video_detected" && item.match_url && !ytmState.autoSelected.has(item.path)) {
+        ytmState.autoSelected.add(item.path);
+        ytmState.selected.add(item.path);
+      }
+    });
+
+    const pct = snap.total > 0 ? Math.min(100, Math.round((snap.scanned / snap.total) * 100)) : 100;
+    if (els.usbYtmScanProgress) {
+      els.usbYtmScanProgress.hidden = false;
+    }
+    if (els.usbYtmScanTitle) {
+      els.usbYtmScanTitle.textContent = snap.status === "scanning"
+        ? "Escaneando canciones en la USB..."
+        : (snap.status === "cancelled" ? "Escaneo detenido" : "Escaneo completado");
+    }
+    if (els.usbYtmScanPercent) els.usbYtmScanPercent.textContent = `${pct}%`;
+    if (els.usbYtmScanFill) els.usbYtmScanFill.style.width = `${pct}%`;
+    if (els.usbYtmScanStage) els.usbYtmScanStage.textContent = snap.stage || "";
+    if (els.usbYtmCancelScanBtn) els.usbYtmCancelScanBtn.hidden = snap.status !== "scanning";
+    if (els.usbYtmRescanBtn) els.usbYtmRescanBtn.disabled = snap.status === "scanning";
+
+    if (snap.status !== "scanning") {
+      cleanupYtmPoll();
+      if (snap.detected_count === 0 && snap.official_count > 0 && ytmState.filter === "video_detected") {
+        ytmState.filter = "all";
+      }
+    }
+    renderYtmResults();
+  }
+
+  async function startUsbYtmScan() {
+    cleanupYtmPoll();
+    if (!ytmState.root) return;
+    ytmState.selected.clear();
+    ytmState.autoSelected.clear();
+    ytmState.snapshot = null;
+    ytmState.filter = "video_detected";
+    if (els.usbYtmResultsList) {
+      els.usbYtmResultsList.innerHTML = `<div class="ytm-empty-state">Iniciando análisis...</div>`;
+    }
+    if (els.usbYtmSummaryBar) els.usbYtmSummaryBar.hidden = true;
+    if (els.usbYtmScanProgress) els.usbYtmScanProgress.hidden = false;
+    if (els.usbYtmScanFill) els.usbYtmScanFill.style.width = "0%";
+    if (els.usbYtmScanPercent) els.usbYtmScanPercent.textContent = "0%";
+    if (els.usbYtmScanStage) els.usbYtmScanStage.textContent = "Preparando lista de pistas...";
+    if (els.usbYtmRescanBtn) els.usbYtmRescanBtn.disabled = true;
+    updateYtmReplaceCta();
+
+    try {
+      const resp = await fetch("/api/usb/ytmusic-scan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          root: ytmState.root,
+          target_rel: ytmState.targetRel,
+          paths: ytmState.paths,
+          include_subfolders: Boolean(els.usbYtmIncludeSubfolders && els.usbYtmIncludeSubfolders.checked),
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(data.detail || "No se pudo iniciar el escaneo.");
+      ytmState.scanId = data.scan_id;
+      applyYtmScanSnapshot(data);
+
+      if (data.status === "scanning" && data.scan_id) {
+        const sid = data.scan_id;
+        ytmState.pollTimer = setInterval(async () => {
+          try {
+            const pr = await fetch(`/api/usb/ytmusic-scan/${encodeURIComponent(sid)}`);
+            if (!pr.ok) return;
+            const snap = await pr.json();
+            if (ytmState.scanId === sid) applyYtmScanSnapshot(snap);
+          } catch {}
+        }, 400);
+      }
+    } catch (err) {
+      cleanupYtmPoll();
+      if (els.usbYtmRescanBtn) els.usbYtmRescanBtn.disabled = false;
+      const msg = err instanceof Error ? err.message : "Error escaneando USB.";
+      if (els.usbYtmScanStage) els.usbYtmScanStage.textContent = msg;
+      if (els.usbYtmResultsList) {
+        els.usbYtmResultsList.innerHTML = `<div class="ytm-empty-state">${escapeHtml(msg)}</div>`;
+      }
+    }
+  }
+
+  function openUsbYtmModal({ root, targetRel = "", paths = null, label = "" }) {
+    if (!els.usbYtmUpgradeModal || !root) return;
+    cleanupYtmPoll();
+    ytmState.root = root;
+    ytmState.targetRel = targetRel || "";
+    ytmState.paths = Array.isArray(paths) && paths.length ? paths.slice() : null;
+    ytmState.format = "keep";
+    ytmState.bitrate = 192;
+    if (els.usbYtmModalSub) {
+      els.usbYtmModalSub.textContent = label || "Analiza portadas 16:9, títulos de video, origen en metadatos y duración vs la pista de estudio";
+    }
+    if (els.usbYtmSubfoldersRow) {
+      els.usbYtmSubfoldersRow.hidden = Boolean(ytmState.paths);
+    }
+    if (els.usbYtmIncludeSubfolders) els.usbYtmIncludeSubfolders.checked = false;
+    if (els.usbYtmCarSafe) els.usbYtmCarSafe.checked = Boolean(els.usbOptCarSafe && els.usbOptCarSafe.checked);
+    if (els.usbYtmPreserveNum) els.usbYtmPreserveNum.checked = true;
+    updateYtmFormatUI();
+    els.usbYtmUpgradeModal.hidden = false;
+    startUsbYtmScan();
+  }
+
+  async function cancelActiveYtmScan() {
+    cleanupYtmPoll();
+    if (ytmState.scanId && ytmState.snapshot && ytmState.snapshot.status === "scanning") {
+      const sid = ytmState.scanId;
+      try {
+        await fetch(`/api/usb/ytmusic-scan/${encodeURIComponent(sid)}/cancel`, { method: "POST" });
+      } catch {}
+    }
+  }
+
+  function closeUsbYtmModal() {
+    cancelActiveYtmScan();
+    if (els.usbYtmUpgradeModal) els.usbYtmUpgradeModal.hidden = true;
+  }
+
+  async function startUsbYtmReplace() {
+    const snap = ytmState.snapshot;
+    if (!snap || !ytmState.root || !ytmState.selected.size) return;
+    const chosen = (snap.items || [])
+      .filter((it) => ytmState.selected.has(it.path) && it.match_url)
+      .map((it) => ({
+        path: it.path,
+        ytm_url: it.match_url,
+        ytm_video_id: it.match_video_id || null,
+        ytm_title: it.match_title || null,
+        ytm_artist: it.match_artist || null,
+        ytm_album: it.match_album || null,
+        ytm_thumbnail: it.match_thumbnail || null,
+      }));
+    if (!chosen.length) return;
+
+    if (els.usbYtmReplaceBtn) els.usbYtmReplaceBtn.disabled = true;
+    try {
+      releasePreviewAudio();
+      const resp = await fetch("/api/usb/ytmusic-replace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          root: ytmState.root,
+          items: chosen,
+          audio_format: ytmState.format,
+          audio_bitrate: ytmState.bitrate,
+          car_safe: Boolean(els.usbYtmCarSafe && els.usbYtmCarSafe.checked),
+          preserve_numbering: Boolean(els.usbYtmPreserveNum && els.usbYtmPreserveNum.checked),
+        }),
+      });
+      const job = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(job.detail || "No se pudo iniciar el reemplazo.");
+
+      closeUsbYtmModal();
+      clearStatus();
+      cleanupBurnStreams();
+      usbState.activeJobId = job.job_id;
+      els.usbProgressCard.hidden = false;
+      renderBurnJob(job);
+      if (job.status !== "completed") {
+        subscribeBurnJob(job.job_id);
+      }
+    } catch (err) {
+      updateYtmReplaceCta();
+      showStatus(err instanceof Error ? err.message : "Error iniciando reemplazo.", true);
+    }
+  }
+
+  if (els.usbYtmUpgradeBtn) {
+    els.usbYtmUpgradeBtn.addEventListener("click", () => {
+      const active = getActiveDrive();
+      if (!active) return;
+      openUsbYtmModal({
+        root: active.root_path,
+        targetRel: usbState.currentRel,
+        label: `Carpeta: ${usbState.currentRel || active.display_name}`,
+      });
+    });
+  }
+  if (els.usbBatchYtmUpgradeBtn) {
+    els.usbBatchYtmUpgradeBtn.addEventListener("click", () => {
+      const active = getActiveDrive();
+      const files = (usbState.browseData && usbState.browseData.files) || [];
+      const selectedAudio = files
+        .filter((f) => usbState.selectedPaths.has(f.path) && f.kind === "audio")
+        .map((f) => f.path);
+      if (!active || !selectedAudio.length) {
+        showStatus("Selecciona al menos una canción de audio para analizar.", true);
+        return;
+      }
+      openUsbYtmModal({
+        root: active.root_path,
+        paths: selectedAudio,
+        label: `${selectedAudio.length} pista(s) seleccionada(s) en ${active.display_name}`,
+      });
+    });
+  }
+  if (els.closeUsbYtmModalBtn) els.closeUsbYtmModalBtn.addEventListener("click", closeUsbYtmModal);
+  if (els.usbYtmCancelBtn) els.usbYtmCancelBtn.addEventListener("click", closeUsbYtmModal);
+  if (els.usbYtmCancelScanBtn) els.usbYtmCancelScanBtn.addEventListener("click", cancelActiveYtmScan);
+  if (els.usbYtmRescanBtn) els.usbYtmRescanBtn.addEventListener("click", startUsbYtmScan);
+  if (els.usbYtmIncludeSubfolders) {
+    els.usbYtmIncludeSubfolders.addEventListener("change", () => {
+      if (els.usbYtmUpgradeModal && !els.usbYtmUpgradeModal.hidden && !ytmState.paths) {
+        startUsbYtmScan();
+      }
+    });
+  }
+  if (els.usbYtmFilterPills) {
+    els.usbYtmFilterPills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ytm-filter]");
+      if (!btn) return;
+      ytmState.filter = btn.getAttribute("data-ytm-filter") || "video_detected";
+      renderYtmResults();
+    });
+  }
+  if (els.usbYtmSelectDetectedBtn) {
+    els.usbYtmSelectDetectedBtn.addEventListener("click", () => {
+      const items = (ytmState.snapshot && ytmState.snapshot.items) || [];
+      items.forEach((it) => {
+        if (it.status === "video_detected" && it.match_url) ytmState.selected.add(it.path);
+      });
+      renderYtmResults();
+    });
+  }
+  if (els.usbYtmSelectNoneBtn) {
+    els.usbYtmSelectNoneBtn.addEventListener("click", () => {
+      ytmState.selected.clear();
+      renderYtmResults();
+    });
+  }
+  if (els.usbYtmResultsList) {
+    els.usbYtmResultsList.addEventListener("change", (e) => {
+      const chk = e.target.closest(".ytm-row-check");
+      if (!chk) return;
+      const p = chk.getAttribute("data-ytm-path");
+      if (!p) return;
+      if (chk.checked) ytmState.selected.add(p);
+      else ytmState.selected.delete(p);
+      updateYtmReplaceCta();
+    });
+  }
+  if (els.usbYtmFormatPills) {
+    els.usbYtmFormatPills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ytm-fmt]");
+      if (!btn) return;
+      ytmState.format = btn.getAttribute("data-ytm-fmt") || "keep";
+      updateYtmFormatUI();
+    });
+  }
+  if (els.usbYtmBitratePills) {
+    els.usbYtmBitratePills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-ytm-br]");
+      if (!btn) return;
+      ytmState.bitrate = Number(btn.getAttribute("data-ytm-br")) || 192;
+      updateYtmFormatUI();
+    });
+  }
+  if (els.usbYtmReplaceBtn) els.usbYtmReplaceBtn.addEventListener("click", startUsbYtmReplace);
+  if (els.usbYtmUpgradeModal) {
+    els.usbYtmUpgradeModal.addEventListener("click", (e) => {
+      if (e.target === els.usbYtmUpgradeModal) closeUsbYtmModal();
     });
   }
   els.usbOrganizeSelect.addEventListener("change", () => {

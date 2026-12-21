@@ -23,7 +23,9 @@ use crate::config::{
     resolve_binary, resolve_ytdlp_cookie_args, reveal_in_file_manager, save_settings, static_dir,
     SettingsPatch, APP_NAME, APP_VERSION,
 };
-use crate::jobs::{ConvertAudioRequest, DownloadRequest, JobManager};
+use crate::jobs::{
+    ConvertAudioRequest, DownloadRequest, JobManager, UsbYtmReplaceRequest, UsbYtmScanRequest,
+};
 use crate::library::{
     add_scan_folder, build_media_item, create_playlist, delete_playlist, extract_library_cover,
     get_track_lyrics, get_video_subtitles, guess_media_mime, is_allowed_media_path,
@@ -111,6 +113,10 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/usb/move", post(usb_move_handler))
         .route("/api/usb/organize", post(usb_organize_handler))
         .route("/api/usb/convert", post(usb_convert_handler))
+        .route("/api/usb/ytmusic-scan", post(usb_ytm_scan_start_handler))
+        .route("/api/usb/ytmusic-scan/{scan_id}", get(usb_ytm_scan_status_handler))
+        .route("/api/usb/ytmusic-scan/{scan_id}/cancel", post(usb_ytm_scan_cancel_handler))
+        .route("/api/usb/ytmusic-replace", post(usb_ytm_replace_handler))
         .route("/api/library/convert", post(library_convert_handler))
         .route("/api/usb/copy-from-library", post(usb_copy_library_handler))
         .route("/api/usb/metadata/apply", post(usb_metadata_apply_handler))
@@ -893,6 +899,7 @@ async fn metadata_apply_handler(Json(req): Json<MetaApplyReq>) -> Response {
         genre: req.genre,
         track: req.track,
         cover_bytes: cover,
+        source_url: None,
     };
     let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let resolved = p.canonicalize().map_err(|_| "NOTFOUND:El archivo ya no existe.".to_string())?;
@@ -1154,6 +1161,54 @@ async fn usb_convert_handler(
     }
 }
 
+async fn usb_ytm_scan_start_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UsbYtmScanRequest>,
+) -> Response {
+    match state.jobs.create_usb_ytm_scan(req) {
+        Ok(snap) => Json(snap).into_response(),
+        Err(e) => err_response(e),
+    }
+}
+
+async fn usb_ytm_scan_status_handler(
+    State(state): State<AppState>,
+    AxumPath(scan_id): AxumPath<String>,
+) -> Response {
+    match state.jobs.get_usb_ytm_scan(&scan_id) {
+        Some(snap) => Json(snap).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "Escaneo no encontrado." })),
+        )
+            .into_response(),
+    }
+}
+
+async fn usb_ytm_scan_cancel_handler(
+    State(state): State<AppState>,
+    AxumPath(scan_id): AxumPath<String>,
+) -> Response {
+    match state.jobs.cancel_usb_ytm_scan(&scan_id) {
+        Some(snap) => Json(snap).into_response(),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "detail": "Escaneo no encontrado." })),
+        )
+            .into_response(),
+    }
+}
+
+async fn usb_ytm_replace_handler(
+    State(state): State<AppState>,
+    Json(req): Json<UsbYtmReplaceRequest>,
+) -> Response {
+    match state.jobs.create_usb_ytm_replace_job(req) {
+        Ok(job) => Json(job).into_response(),
+        Err(e) => err_response(e),
+    }
+}
+
 async fn library_convert_handler(
     State(state): State<AppState>,
     Json(mut req): Json<ConvertAudioRequest>,
@@ -1224,6 +1279,7 @@ async fn usb_metadata_apply_handler(Json(req): Json<UsbMetaApplyReq>) -> Respons
         genre: req.genre,
         track: req.track,
         cover_bytes: cover,
+        source_url: None,
     };
     let res = tokio::task::spawn_blocking(move || apply_usb_metadata_sync(&req.root, &req.path, upd))
         .await

@@ -1372,6 +1372,7 @@
                 <input type="search" id="usbSearchInput" class="apple-text-input usb-search-input" placeholder="Buscar en esta carpeta...">
                 <button type="button" class="apple-blue-pill" id="usbShuffleBtn" title="Aleatoriza el orden con algoritmo Sattolo (desarreglo total): ninguna canción conserva su misma posición">🔀 Aleatorizar orden</button>
                 <button type="button" class="apple-secondary-pill" id="usbConvertBtn" title="Convierte canciones ya descargadas en esta USB a MP3, M4A, FLAC, OPUS o WAV sin volver a descargarlas">🔄 Convertir formato</button>
+                <button type="button" class="apple-secondary-pill" id="usbYtmUpgradeBtn" title="Detecta canciones descargadas de videos oficiales en esta USB y las reemplaza por el audio oficial de estudio de YouTube Music">🎵 Videos → YT Music</button>
                 <button type="button" class="apple-secondary-pill" id="usbNewFolderBtn">+ Nueva carpeta</button>
                 <select id="usbOrganizeSelect" class="apple-secondary-pill usb-org-select" aria-label="Organizar carpeta">
                   <option value="">Organizar carpeta...</option>
@@ -1405,6 +1406,7 @@
               </label>
               <div class="usb-selection-actions">
                 <button type="button" class="apple-secondary-pill" id="usbBatchConvertBtn">Convertir formato</button>
+                <button type="button" class="apple-secondary-pill" id="usbBatchYtmUpgradeBtn">Videos → YT Music</button>
                 <button type="button" class="apple-secondary-pill" id="usbBatchTagBtn">Etiquetar lote</button>
                 <button type="button" class="apple-secondary-pill" id="usbBatchMoveBtn">Mover</button>
                 <button type="button" class="apple-secondary-pill usb-danger-pill" id="usbBatchDeleteBtn">Eliminar</button>
@@ -1433,7 +1435,7 @@
             <div class="settings-hero">
             <img src="/static/icon.png" alt="!Download" width="60" height="60">
             <h2>!Download</h2>
-            <p id="modalVersionSub">v2.1.0-beta.1 · Juan Corporation</p>
+            <p id="modalVersionSub">v2.1.0 · Juan Corporation</p>
           </div>
 
           <div class="inset-section">
@@ -2196,6 +2198,101 @@
       <div class="modal-sheet-foot">
         <button type="button" class="apple-secondary-pill" id="convCancelBtn">Cancelar</button>
         <button type="button" class="apple-primary-cta compact-cta" id="convStartBtn">Convertir ahora</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- USB Music Video Detector & Official YT Music Replacer Modal -->
+  <div class="apple-modal-backdrop" id="usbYtmUpgradeModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal modal-ytm-wide" role="dialog" aria-modal="true" aria-labelledby="usbYtmModalTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="usbYtmModalTitle">Detectar videos oficiales → YouTube Music</h3>
+          <p class="modal-sheet-sub" id="usbYtmModalSub">Analiza portadas 16:9, títulos de video, origen en metadatos y duración vs la pista de estudio</p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeUsbYtmModalBtn" aria-label="Cerrar">✕</button>
+      </div>
+
+      <div class="ytm-scan-controls">
+        <label class="usb-inline-check" id="usbYtmSubfoldersRow">
+          <input type="checkbox" id="usbYtmIncludeSubfolders">
+          <span>Incluir subcarpetas</span>
+        </label>
+        <button type="button" class="apple-secondary-pill" id="usbYtmRescanBtn">Re-escanear</button>
+      </div>
+
+      <div class="usb-progress-box ytm-scan-progress" id="usbYtmScanProgress" hidden>
+        <div class="usb-progress-top">
+          <strong id="usbYtmScanTitle">Escaneando USB...</strong>
+          <span id="usbYtmScanPercent">0%</span>
+        </div>
+        <div class="usb-storage-track">
+          <div class="usb-storage-fill is-burning" id="usbYtmScanFill" style="width: 0%"></div>
+        </div>
+        <div class="usb-progress-foot">
+          <span id="usbYtmScanStage">Preparando escaneo...</span>
+          <button type="button" class="apple-secondary-pill" id="usbYtmCancelScanBtn">Detener</button>
+        </div>
+      </div>
+
+      <div class="ytm-summary-bar" id="usbYtmSummaryBar" hidden>
+        <div class="ytm-stat-pills">
+          <span class="ytm-stat-pill is-detected" id="usbYtmStatDetected">0 detectados</span>
+          <span class="ytm-stat-pill is-official" id="usbYtmStatOfficial">0 ya oficiales</span>
+          <span class="ytm-stat-pill is-missing" id="usbYtmStatMissing">0 sin coincidencia</span>
+        </div>
+        <div class="ytm-filter-row">
+          <div class="scope-pills" id="usbYtmFilterPills">
+            <button type="button" class="apple-blue-pill" data-ytm-filter="video_detected">Detectados</button>
+            <button type="button" class="apple-secondary-pill" data-ytm-filter="all">Todos</button>
+            <button type="button" class="apple-secondary-pill" data-ytm-filter="already_official">Ya oficiales</button>
+          </div>
+          <div class="ytm-select-actions">
+            <button type="button" class="apple-text-btn" id="usbYtmSelectDetectedBtn">Seleccionar detectados</button>
+            <button type="button" class="apple-text-btn" id="usbYtmSelectNoneBtn">Ninguno</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="ytm-results-list inset-group" id="usbYtmResultsList"></div>
+
+      <div class="ytm-replace-opts">
+        <div class="usb-option-block">
+          <span class="usb-option-label">Formato al reemplazar</span>
+          <div class="usb-pills-row" id="usbYtmFormatPills">
+            <button type="button" class="usb-fmt-pill is-selected" data-ytm-fmt="keep">Conservar</button>
+            <button type="button" class="usb-fmt-pill" data-ytm-fmt="mp3">MP3</button>
+            <button type="button" class="usb-fmt-pill" data-ytm-fmt="m4a">M4A</button>
+            <button type="button" class="usb-fmt-pill" data-ytm-fmt="flac">FLAC</button>
+            <button type="button" class="usb-fmt-pill" data-ytm-fmt="opus">OPUS</button>
+            <button type="button" class="usb-fmt-pill" data-ytm-fmt="wav">WAV</button>
+          </div>
+        </div>
+        <div class="usb-option-block" id="usbYtmBitrateBlock">
+          <span class="usb-option-label">Calidad / Bitrate</span>
+          <div class="usb-pills-row" id="usbYtmBitratePills">
+            <button type="button" class="usb-br-pill" data-ytm-br="320">320k</button>
+            <button type="button" class="usb-br-pill" data-ytm-br="256">256k</button>
+            <button type="button" class="usb-br-pill is-selected" data-ytm-br="192">192k</button>
+            <button type="button" class="usb-br-pill" data-ytm-br="128">128k</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="conv-options-list ytm-inline-checks">
+        <label class="usb-inline-check">
+          <input type="checkbox" id="usbYtmPreserveNum" checked>
+          <span>Conservar numeración y carpeta original (ej. 04 - ...)</span>
+        </label>
+        <label class="usb-inline-check">
+          <input type="checkbox" id="usbYtmCarSafe">
+          <span>Compatibilidad autoestéreo / bocina (FAT32 + ID3v2.3)</span>
+        </label>
+      </div>
+
+      <div class="modal-sheet-foot">
+        <button type="button" class="apple-secondary-pill" id="usbYtmCancelBtn">Cancelar</button>
+        <button type="button" class="apple-primary-cta compact-cta" id="usbYtmReplaceBtn" disabled>Reemplazar 0 canciones por YT Music</button>
       </div>
     </div>
   </div>

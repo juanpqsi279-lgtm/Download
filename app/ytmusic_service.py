@@ -89,6 +89,271 @@ class ResolvedYtmTrack:
     square_thumbnail: str | None = None
 
 
+@dataclass
+class YtmSearchCandidate:
+    video_id: str
+    url: str
+    title: str
+    artist: str | None = None
+    album: str | None = None
+    duration: int | None = None
+    square_thumbnail: str | None = None
+    score: float = 0.0
+
+
+@dataclass
+class YtmIdCheck:
+    video_id: str
+    is_atv: bool
+    title: str | None = None
+    artist: str | None = None
+    duration: int | None = None
+    square_thumbnail: str | None = None
+    counterpart: YtmSearchCandidate | None = None
+
+
+_VIDEO_SIGNAL_PHRASES = (
+    "official music video",
+    "official video",
+    "video oficial",
+    "music video",
+    "video clip",
+    "videoclip",
+    "official lyric video",
+    "lyric video",
+    "visualizer",
+    "official audio",
+    "audio oficial",
+    "m/v",
+    "mv",
+)
+
+_TRACK_PREFIX_RE = re.compile(r"^\s*(\d{1,4})(?:\s*-\s*|\.\s+|\)\s+|_|-|\.)(?=\S)")
+
+
+def probe_image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Parse (width, height) from PNG, JPEG, or WebP cover bytes without external dependencies."""
+    if len(data) >= 24 and data[:8] == b"\x89PNG\r\n\x1a\n":
+        w = int.from_bytes(data[16:20], "big")
+        h = int.from_bytes(data[20:24], "big")
+        return (w, h) if w > 0 and h > 0 else None
+
+    if len(data) >= 4 and data[0] == 0xFF and data[1] == 0xD8:
+        i = 2
+        n = len(data)
+        while i + 3 < n:
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            while i < n and data[i] == 0xFF:
+                i += 1
+            if i >= n:
+                break
+            marker = data[i]
+            i += 1
+            if marker in (0xD8, 0xD9, 0x01) or 0xD0 <= marker <= 0xD7:
+                continue
+            if i + 2 > n:
+                break
+            seg_len = int.from_bytes(data[i : i + 2], "big")
+            if seg_len < 2 or i + seg_len > n:
+                break
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                if seg_len >= 7 and i + 7 <= n:
+                    h = int.from_bytes(data[i + 3 : i + 5], "big")
+                    w = int.from_bytes(data[i + 5 : i + 7], "big")
+                    return (w, h) if w > 0 and h > 0 else None
+                return None
+            i += seg_len
+        return None
+
+    if len(data) >= 30 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        chunk = data[12:16]
+        if chunk == b"VP8X":
+            w = 1 + int.from_bytes(data[24:27] + b"\x00", "little")
+            h = 1 + int.from_bytes(data[27:30] + b"\x00", "little")
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8 " and len(data) >= 30:
+            w = int.from_bytes(data[26:28], "little") & 0x3FFF
+            h = int.from_bytes(data[28:30], "little") & 0x3FFF
+            return (w, h) if w > 0 and h > 0 else None
+        if chunk == b"VP8L" and len(data) >= 25:
+            bits = int.from_bytes(data[21:25], "little")
+            w = (bits & 0x3FFF) + 1
+            h = ((bits >> 14) & 0x3FFF) + 1
+            return (w, h) if w > 0 and h > 0 else None
+
+    return None
+
+
+def find_youtube_id_in_text(raw: str) -> str | None:
+    """Find an 11-char YouTube video ID inside a bare URL or arbitrary tag text."""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    direct = extract_youtube_video_id(text)
+    if direct:
+        return direct
+    for m in re.finditer(r"https?://[^\s\"'<>)\]]+", text):
+        cand = extract_youtube_video_id(m.group(0))
+        if cand:
+            return cand
+    return None
+
+
+def extract_track_number_prefix(stem: str) -> str | None:
+    """Return normalized leading track prefix such as '04 - ' if present."""
+    m = _TRACK_PREFIX_RE.match(stem or "")
+    if not m:
+        return None
+    rest = (stem or "")[m.end() :]
+    if not rest.strip():
+        return None
+    return f"{m.group(1)} - "
+
+
+def _strip_leading_track_num(stem: str) -> str:
+    m = _TRACK_PREFIX_RE.match(stem or "")
+    if not m:
+        return (stem or "").strip()
+    rest = (stem or "")[m.end() :].strip()
+    return rest if rest else (stem or "").strip()
+
+
+def _strip_noise_brackets(raw: str) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        inner = match.group(1) or match.group(2) or ""
+        inner_low = _strip_accents_lower(inner)
+        is_noise = any(p in inner_low for p in _VIDEO_SIGNAL_PHRASES) or any(
+            k in inner_low for k in ("official", "oficial", "hd", "4k", "lyrics", "letra")
+        )
+        has_variant = any(_contains_variant_token(inner, v) for v in _UNWANTED_VARIANTS)
+        if is_noise and not has_variant:
+            return " "
+        return match.group(0)
+
+    cleaned = re.sub(r"\(([^)]*)\)|\[([^\]]*)\]", _repl, raw or "")
+    return " ".join(cleaned.split())
+
+
+def _clean_artist_name(raw: str) -> str:
+    s = (raw or "").strip()
+    low = s.lower()
+    if low.endswith(" - topic") and len(s) > 8:
+        s = s[:-8].strip()
+    elif low.endswith("vevo") and len(s) > 4:
+        s = s[:-4].strip()
+        if " " not in s:
+            s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s).strip()
+    return s
+
+
+def clean_query_parts(
+    filename_stem: str,
+    tag_title: str | None = None,
+    tag_artist: str | None = None,
+) -> tuple[str, str]:
+    """Derive clean (title, artist) search terms while keeping real variants (Remix/Live/Acoustic)."""
+    raw_stem = _strip_leading_track_num(filename_stem)
+    title = (tag_title or "").strip() or raw_stem
+    artist = _clean_artist_name(tag_artist) if (tag_artist or "").strip() else ""
+
+    if not artist and " - " in title:
+        left, right = title.split(" - ", 1)
+        a_clean = _clean_artist_name(left)
+        t_clean = right.strip()
+        if a_clean and t_clean:
+            artist, title = a_clean, t_clean
+
+    title = _strip_noise_brackets(title)
+    for phrase in (
+        "official music video",
+        "official video",
+        "video oficial",
+        "music video",
+        "official audio",
+        "audio oficial",
+    ):
+        low = _strip_accents_lower(title)
+        idx = low.find(phrase)
+        if idx >= 0 and idx + len(phrase) <= len(title):
+            title = title[:idx] + " " + title[idx + len(phrase) :]
+    title = " ".join(title.strip(" -|•").split())
+    return title, artist
+
+
+def detect_local_video_signals(
+    filename_stem: str,
+    tag_title: str | None = None,
+    tag_artist: str | None = None,
+    cover_dims: tuple[int, int] | None = None,
+) -> list[tuple[str, str]]:
+    """Return local (code, spanish_label) indicators suggesting a music video download."""
+    signals: list[tuple[str, str]] = []
+    combined = f"{filename_stem or ''} {tag_title or ''}"
+    low_title = _strip_accents_lower(combined)
+    padded_words = " " + " ".join(
+        "".join(ch if (ch.isalnum() or ch == "/") else " " for ch in low_title).split()
+    ) + " "
+    matched_marker = any(
+        (f" {p} " in padded_words) if p in ("mv", "m/v") else (p in low_title)
+        for p in _VIDEO_SIGNAL_PHRASES
+    )
+    if matched_marker:
+        signals.append(("video_title_marker", "Título de video oficial"))
+
+    artist_clean = (tag_artist or "").strip()
+    if len(artist_clean) > 4 and artist_clean.lower().endswith("vevo"):
+        signals.append(("vevo_artist", "Canal VEVO"))
+
+    if cover_dims and cover_dims[1] > 0 and (cover_dims[0] / cover_dims[1]) >= 1.22:
+        signals.append(("landscape_cover", f"Carátula panorámica ({cover_dims[0]}×{cover_dims[1]})"))
+
+    return signals
+
+
+def classify_usb_track_against_ytm(
+    local_signals: list[tuple[str, str]],
+    local_dur: int | None,
+    embedded_id_check: YtmIdCheck | None,
+    matched: YtmSearchCandidate | None,
+) -> tuple[str, str, list[str]]:
+    """Classify a USB track into ('video_detected'|'already_official'|'not_found', confidence, reasons)."""
+    reasons = [lbl for _, lbl in local_signals]
+    has_keyword = any(c in ("video_title_marker", "vevo_artist") for c, _ in local_signals)
+    has_landscape = any(c == "landscape_cover" for c, _ in local_signals)
+
+    if embedded_id_check is not None:
+        if embedded_id_check.is_atv:
+            return ("already_official", "high", ["Ya es audio oficial de YouTube Music"])
+        reasons.insert(0, "Origen de video en metadatos")
+
+    if matched is None:
+        return ("not_found", "low", reasons)
+
+    dur_diff: int | None = None
+    has_dur_mismatch = False
+    if local_dur is not None and matched.duration is not None:
+        dur_diff = abs(local_dur - matched.duration)
+        if dur_diff >= 6:
+            has_dur_mismatch = True
+            sign = "+" if local_dur > matched.duration else "-"
+            reasons.append(f"Duración distinta ({sign}{dur_diff}s vs estudio)")
+
+    embedded_is_video = embedded_id_check is not None and not embedded_id_check.is_atv
+    if embedded_is_video or has_landscape or has_keyword or has_dur_mismatch:
+        confidence = (
+            "high"
+            if embedded_is_video
+            or (has_landscape and (has_keyword or has_dur_mismatch))
+            or (has_keyword and has_dur_mismatch)
+            else "medium"
+        )
+        return ("video_detected", confidence, reasons)
+
+    return ("already_official", "medium", ["Coincide con pista de estudio"])
+
+
 def extract_youtube_video_id(raw_url: str) -> str | None:
     """Extract an 11-character YouTube video ID from watch, music, shorts, or youtu.be URLs."""
     text = (raw_url or "").strip()
@@ -447,3 +712,158 @@ def resolve_official_audio(raw_url: str, title_hint: str | None = None) -> Resol
             )
 
         return best_track
+
+
+def inspect_ytm_video_id(video_id: str) -> YtmIdCheck | None:
+    """Check via YouTube Music /next whether a video ID is an official studio Art Track (ATV)."""
+    if not _YT_ID_RE.match(video_id or ""):
+        return None
+    client = _get_http_client()
+    next_data = _post_ytm(
+        client,
+        "next",
+        {
+            "context": YTM_CONTEXT,
+            "videoId": video_id,
+            "enablePersistentPlaylistPanel": True,
+            "isAudioOnly": True,
+            "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+        },
+    )
+    if not next_data:
+        return None
+
+    renderers: list[Any] = []
+    _collect_key(next_data, "playlistPanelVideoRenderer", renderers)
+    if not renderers:
+        return None
+
+    first = renderers[0]
+    mvt = _find_first(first, "musicVideoType") or ""
+    is_atv = mvt == "MUSIC_VIDEO_TYPE_ATV"
+    title = _runs_text(first.get("title")).strip() or None
+    byline = _runs_text(first.get("longBylineText"))
+    artist = (byline.split("•")[0].strip() or None) if byline else None
+    duration = parse_clock_duration(_runs_text(first.get("lengthText")))
+    thumbs = (first.get("thumbnail") or {}).get("thumbnails") or []
+    sq_thumb = _upgrade_square_thumb(thumbs[-1].get("url")) if thumbs else None
+
+    counterpart: YtmSearchCandidate | None = None
+    if not is_atv:
+        cps: list[Any] = []
+        _collect_key(next_data, "counterpart", cps)
+        for cp in cps:
+            if _find_first(cp, "musicVideoType") == "MUSIC_VIDEO_TYPE_ATV":
+                cp_vid = _find_first(cp, "videoId")
+                if isinstance(cp_vid, str) and _YT_ID_RE.match(cp_vid):
+                    cp_thumbs = (cp.get("thumbnail") or {}).get("thumbnails") or []
+                    cp_byline = _runs_text(cp.get("longBylineText"))
+                    counterpart = YtmSearchCandidate(
+                        video_id=cp_vid,
+                        url=f"https://music.youtube.com/watch?v={cp_vid}",
+                        title=_runs_text(cp.get("title")).strip() or (title or ""),
+                        artist=(cp_byline.split("•")[0].strip() or None) if cp_byline else None,
+                        duration=parse_clock_duration(_runs_text(cp.get("lengthText"))),
+                        square_thumbnail=_upgrade_square_thumb(cp_thumbs[-1].get("url")) if cp_thumbs else None,
+                        score=1.0,
+                    )
+                    break
+
+    return YtmIdCheck(
+        video_id=video_id,
+        is_atv=is_atv,
+        title=title,
+        artist=artist,
+        duration=duration,
+        square_thumbnail=sq_thumb,
+        counterpart=counterpart,
+    )
+
+
+def search_official_audio_by_metadata(
+    title: str,
+    artist: str = "",
+    duration_secs: int | None = None,
+) -> YtmSearchCandidate | None:
+    """Search YouTube Music Songs (ATV only) by local track title/artist metadata."""
+    t = (title or "").strip()
+    a = (artist or "").strip()
+    if not t:
+        return None
+    query = f"{a} {t}".strip() if a else t
+    client = _get_http_client()
+    search_data = _post_ytm(
+        client,
+        "search",
+        {
+            "context": YTM_CONTEXT,
+            "query": query,
+            "params": YTM_SONGS_PARAMS,
+        },
+    )
+    if not search_data:
+        return None
+
+    items: list[Any] = []
+    _collect_key(search_data, "musicResponsiveListItemRenderer", items)
+
+    best: YtmSearchCandidate | None = None
+    for item in items[:6]:
+        if _find_first(item, "musicVideoType") != "MUSIC_VIDEO_TYPE_ATV":
+            continue
+        vid = _find_first(item, "videoId")
+        if not isinstance(vid, str) or not _YT_ID_RE.match(vid):
+            continue
+        flex = item.get("flexColumns") or []
+        if not flex:
+            continue
+        c_title = _runs_text(
+            (flex[0].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text")
+        ).strip()
+        if not c_title:
+            continue
+        meta_raw = ""
+        if len(flex) > 1:
+            meta_raw = _runs_text(
+                (flex[1].get("musicResponsiveListItemFlexColumnRenderer") or {}).get("text")
+            )
+        c_artist = ""
+        c_album: str | None = None
+        c_dur: int | None = None
+        for part in (p.strip() for p in meta_raw.split("•") if p.strip()):
+            if c_dur is None:
+                d = parse_clock_duration(part)
+                if d is not None:
+                    c_dur = d
+                    continue
+            if part.lower() in {"song", "video", "single", "ep"}:
+                continue
+            if not c_artist:
+                c_artist = part
+            elif c_album is None:
+                c_album = part
+
+        score = score_ytm_candidate(t, a, duration_secs, c_title, c_artist, c_dur)
+        if score is None or score < 0.68:
+            continue
+        if best is not None and best.score >= score:
+            continue
+
+        thumbs = (
+            ((item.get("thumbnail") or {}).get("musicThumbnailRenderer") or {})
+            .get("thumbnail", {})
+            .get("thumbnails")
+            or []
+        )
+        sq_thumb = _upgrade_square_thumb(thumbs[-1].get("url")) if thumbs else None
+        best = YtmSearchCandidate(
+            video_id=vid,
+            url=f"https://music.youtube.com/watch?v={vid}",
+            title=c_title,
+            artist=c_artist or None,
+            album=c_album,
+            duration=c_dur,
+            square_thumbnail=sq_thumb,
+            score=score,
+        )
+    return best
