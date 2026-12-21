@@ -229,6 +229,7 @@ class DownloadManagerEngine(private val app: DownloadApp) {
         activeDownloads.incrementAndGet()
         val displayTitle = job.title ?: "!Download"
         var lastNotifyMs = 0L
+        var batchFile: File? = null
 
         try {
             val engineStatus = runBlocking { app.ensureEngineReady() }
@@ -243,7 +244,6 @@ class DownloadManagerEngine(private val app: DownloadApp) {
             DownloadForegroundService.updateProgress(app, displayTitle, job.stage, 0, true)
 
             var targetUrl = job.req.url
-            var batchFile: File? = null
             if (job.req.mode == "audio" && job.req.preferYtmAudio) {
                 if (job.req.isPlaylist && !job.req.playlistUrls.isNullOrEmpty()) {
                     job.stage = "Resolviendo pistas oficiales de YouTube Music..."
@@ -266,11 +266,12 @@ class DownloadManagerEngine(private val app: DownloadApp) {
             }
 
             val cookiesFile = File(app.filesDir, "cookies.txt")
-            val request = (if (batchFile != null) YoutubeDLRequest(emptyList()) else YoutubeDLRequest(targetUrl)).apply {
-                if (batchFile != null) {
+            val resolvedBatchFile = batchFile
+            val request = (if (resolvedBatchFile != null) YoutubeDLRequest(emptyList()) else YoutubeDLRequest(targetUrl)).apply {
+                if (resolvedBatchFile != null) {
                     addOption("--no-playlist")
                     addOption("--ignore-errors")
-                    addOption("--batch-file", batchFile.absolutePath)
+                    addOption("--batch-file", resolvedBatchFile.absolutePath)
                     addOption("-o", "${job.jobDir.absolutePath}/%(autonumber)02d - %(title).90B.%(ext)s")
                 } else if (job.req.isPlaylist) {
                     addOption("--yes-playlist")

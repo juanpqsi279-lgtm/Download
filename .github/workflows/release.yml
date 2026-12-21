@@ -47,7 +47,7 @@ jobs:
         run: |
           $ProgressPreference = "SilentlyContinue"
           New-Item -ItemType Directory -Force -Path bin, _tmp | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip" -OutFile "_tmp\ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "_tmp\ffmpeg.zip"
           Expand-Archive -Path "_tmp\ffmpeg.zip" -DestinationPath "_tmp\ffmpeg" -Force
           Copy-Item (Get-ChildItem "_tmp\ffmpeg" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1).FullName "bin\ffmpeg.exe" -Force
           Copy-Item (Get-ChildItem "_tmp\ffmpeg" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1).FullName "bin\ffprobe.exe" -Force
@@ -180,7 +180,7 @@ jobs:
         run: |
           $ProgressPreference = "SilentlyContinue"
           New-Item -ItemType Directory -Force -Path bin, _tmp | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip" -OutFile "_tmp\ffmpeg.zip"
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip" -OutFile "_tmp\ffmpeg.zip"
           Expand-Archive -Path "_tmp\ffmpeg.zip" -DestinationPath "_tmp\ffmpeg" -Force
           Copy-Item (Get-ChildItem "_tmp\ffmpeg" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1).FullName "bin\ffmpeg.exe" -Force
           Copy-Item (Get-ChildItem "_tmp\ffmpeg" -Recurse -Filter "ffprobe.exe" | Select-Object -First 1).FullName "bin\ffprobe.exe" -Force
