@@ -197,20 +197,23 @@ final class LocalHTTPServer {
             let preferYtm = defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true
             let cookiesURL = DownloadManagerEngine.managedCookiesURL()
             let hasCookies = FileManager.default.fileExists(atPath: cookiesURL.path)
-            sendJson(conn, status: 200, dict: [
-                "settings": [
-                    "theme": current,
-                    "download_dir": "Archivos/!Download",
-                    "prefer_ytmusic_audio": preferYtm,
-                    "cookies_file": hasCookies ? cookiesURL.lastPathComponent : "",
-                ],
-                "cookies_status": [
-                    "active": hasCookies,
-                    "source": hasCookies ? "file" : "none",
-                    "detail": hasCookies ? cookiesURL.lastPathComponent : NSNull(),
-                ],
+            let settingsDict: [String: Any] = [
+                "theme": current,
                 "download_dir": "Archivos/!Download",
-            ])
+                "prefer_ytmusic_audio": preferYtm,
+                "cookies_file": hasCookies ? cookiesURL.lastPathComponent : "",
+            ]
+            let cookiesStatusDict: [String: Any] = [
+                "active": hasCookies,
+                "source": hasCookies ? "file" : "none",
+                "detail": hasCookies ? cookiesURL.lastPathComponent : NSNull(),
+            ]
+            let payload: [String: Any] = [
+                "settings": settingsDict,
+                "cookies_status": cookiesStatusDict,
+                "download_dir": "Archivos/!Download",
+            ]
+            sendJson(conn, status: 200, dict: payload)
             return
         }
 
@@ -229,20 +232,23 @@ final class LocalHTTPServer {
                 return
             }
             let defaults = UserDefaults.standard
-            sendJson(conn, status: 200, dict: [
+            let cookiesStatusDict: [String: Any] = [
+                "active": true,
+                "source": "file",
+                "detail": cookiesURL.lastPathComponent,
+            ]
+            let settingsDict: [String: Any] = [
+                "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
+                "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
+                "cookies_file": cookiesURL.lastPathComponent,
+            ]
+            let payload: [String: Any] = [
                 "ok": true,
-                "cookies_status": [
-                    "active": true,
-                    "source": "file",
-                    "detail": cookiesURL.lastPathComponent,
-                ],
-                "settings": [
-                    "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
-                    "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
-                    "cookies_file": cookiesURL.lastPathComponent,
-                ],
+                "cookies_status": cookiesStatusDict,
+                "settings": settingsDict,
                 "message": "Archivo cookies.txt guardado correctamente.",
-            ])
+            ]
+            sendJson(conn, status: 200, dict: payload)
             return
         }
 
@@ -250,20 +256,23 @@ final class LocalHTTPServer {
             let cookiesURL = DownloadManagerEngine.managedCookiesURL()
             try? FileManager.default.removeItem(at: cookiesURL)
             let defaults = UserDefaults.standard
-            sendJson(conn, status: 200, dict: [
+            let cookiesStatusDict: [String: Any] = [
+                "active": false,
+                "source": "none",
+                "detail": NSNull(),
+            ]
+            let settingsDict: [String: Any] = [
+                "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
+                "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
+                "cookies_file": "",
+            ]
+            let payload: [String: Any] = [
                 "ok": true,
-                "cookies_status": [
-                    "active": false,
-                    "source": "none",
-                    "detail": NSNull(),
-                ],
-                "settings": [
-                    "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
-                    "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
-                    "cookies_file": "",
-                ],
+                "cookies_status": cookiesStatusDict,
+                "settings": settingsDict,
                 "message": "Cookies eliminadas correctamente.",
-            ])
+            ]
+            sendJson(conn, status: 200, dict: payload)
             return
         }
 
