@@ -12,7 +12,12 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from yt_dlp import YoutubeDL
 
-from app.config import ensure_runtime_paths, resolve_binary, resolve_cookies_file
+from app.config import (
+    ensure_runtime_paths,
+    is_cookie_extraction_error,
+    resolve_binary,
+    resolve_ytdlp_cookie_config,
+)
 from app.schemas import (
     AudioBitrateOption,
     AudioFormatOption,
@@ -26,7 +31,7 @@ BLOCKED_HOSTNAMES = {"localhost", "localhost.localdomain"}
 
 TEMP_SUFFIXES = {".part", ".ytdl", ".temp", ".tmp"}
 IMAGE_SUFFIXES = {".webp", ".jpg", ".jpeg", ".png", ".gif"}
-METADATA_SUFFIXES = {".json", ".description", ".annotations.xml", ".vtt", ".srt", ".ass", ".lrc"}
+METADATA_SUFFIXES = {".json", ".description", ".annotations.xml", ".vtt", ".srt", ".ass", ".lrc", ".txt"}
 
 MONTHS_ES = {
     1: "ene",
@@ -167,9 +172,7 @@ def build_base_ydl_opts() -> dict[str, Any]:
     if deno_path:
         opts["js_runtimes"] = {"deno": {"path": deno_path}}
 
-    cookies_path = resolve_cookies_file()
-    if cookies_path is not None:
-        opts["cookiefile"] = str(cookies_path)
+    opts.update(resolve_ytdlp_cookie_config())
 
     return opts
 
@@ -584,11 +587,19 @@ def extract_media_info(url: str, playlist_mode: str = "auto") -> MediaInfoRespon
         opts.pop("playlist_items", None)
         opts["noplaylist"] = False
         opts["extract_flat"] = "in_playlist"
-        opts["playlistend"] = 200
+        opts["playlistend"] = 1000
         opts["ignoreerrors"] = True
 
-    with YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(cleaned_url, download=False)
+    try:
+        with YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(cleaned_url, download=False)
+    except Exception as exc:
+        if "cookiesfrombrowser" in opts and is_cookie_extraction_error(str(exc)):
+            fallback_opts = {k: v for k, v in opts.items() if k != "cookiesfrombrowser"}
+            with YoutubeDL(fallback_opts) as ydl:
+                info = ydl.extract_info(cleaned_url, download=False)
+        else:
+            raise
 
     if not info:
         raise ValueError("No se pudo obtener información del enlace proporcionado.")
@@ -708,7 +719,7 @@ def build_download_ydl_opts(
     if req.is_playlist:
         opts["noplaylist"] = False
         valid_items = sorted({int(i) for i in (req.playlist_items or []) if 1 <= int(i) <= 1000})
-        opts["playlist_items"] = ",".join(str(i) for i in valid_items) if valid_items else "1-200"
+        opts["playlist_items"] = ",".join(str(i) for i in valid_items) if valid_items else "1-1000"
         opts["ignoreerrors"] = "only_download"
         tpl = "%(autonumber)03d - %(title).80B.%(ext)s" if is_usb_job else "%(autonumber)02d - %(title).100B.%(ext)s"
         opts["outtmpl"] = str(job_dir / tpl)

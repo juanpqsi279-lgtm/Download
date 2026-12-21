@@ -15,6 +15,8 @@ final class DownloadManagerEngine {
         let titleHint: String?
         let isPlaylist: Bool
         let playlistItems: [Int]?
+        let preferYtmAudio: Bool
+        let playlistUrls: [Int: (url: String, title: String?)]?
 
         init(
             url: String,
@@ -26,7 +28,9 @@ final class DownloadManagerEngine {
             embedMetadata: Bool,
             titleHint: String?,
             isPlaylist: Bool = false,
-            playlistItems: [Int]? = nil
+            playlistItems: [Int]? = nil,
+            preferYtmAudio: Bool = true,
+            playlistUrls: [Int: (url: String, title: String?)]? = nil
         ) {
             self.url = url
             self.mode = mode
@@ -38,7 +42,17 @@ final class DownloadManagerEngine {
             self.titleHint = titleHint
             self.isPlaylist = isPlaylist
             self.playlistItems = playlistItems
+            self.preferYtmAudio = preferYtmAudio
+            self.playlistUrls = playlistUrls
         }
+    }
+
+    static func managedCookiesURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = base.appendingPathComponent("ExclaimDownload", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("cookies.txt")
     }
 
     final class JobRecord {
@@ -488,8 +502,28 @@ final class DownloadManagerEngine {
     ) throws -> URL {
         let audioDir = workDir.appendingPathComponent("audio", isDirectory: true)
         try? FileManager.default.createDirectory(at: audioDir, withIntermediateDirectories: true)
-        let playlistFlags = playlistIndex.map { ["--yes-playlist", "--playlist-items", "\($0)"] }
+        var targetURL = job.req.url
+        var playlistFlags = playlistIndex.map { ["--yes-playlist", "--playlist-items", "\($0)"] }
             ?? ["--no-playlist", "--playlist-items", "1"]
+
+        if job.req.preferYtmAudio {
+            if let idx = playlistIndex, let entry = job.req.playlistUrls?[idx] {
+                if let resolved = YtMusicResolver.resolveOfficialAudio(entry.url, titleHint: entry.title) {
+                    targetURL = resolved.url
+                } else {
+                    targetURL = entry.url
+                }
+                playlistFlags = ["--no-playlist", "--playlist-items", "1"]
+            } else if playlistIndex == nil {
+                updateJob(job) {
+                    $0.status = "downloading"
+                    $0.stage = "Buscando audio oficial de YouTube Music..."
+                }
+                if let resolved = YtMusicResolver.resolveOfficialAudio(job.req.url, titleHint: job.req.titleHint) {
+                    targetURL = resolved.url
+                }
+            }
+        }
 
         let out = try runYtDlp(
             job: job,
@@ -497,7 +531,7 @@ final class DownloadManagerEngine {
                 "--no-mtime",
                 "-f", "bestaudio[ext=m4a]/bestaudio[ext=mp4]/bestaudio/best",
                 "-o", audioDir.appendingPathComponent("%(title).90B.%(ext)s").path,
-                job.req.url,
+                targetURL,
             ],
             stageLabel: progressPrefix.map { "\($0) · Descargando audio..." } ?? "Descargando audio...",
             overallBase: overallBase,
@@ -533,7 +567,12 @@ final class DownloadManagerEngine {
         overallSpan: Double = 100.0
     ) throws -> YTDLP.Output {
         var lastEmit = Date(timeIntervalSince1970: 0)
-        let out = try YTDLP.shared.run(args, id: job.jobId) { [weak self] line, _ in
+        var effectiveArgs = args
+        let cookiesURL = Self.managedCookiesURL()
+        if FileManager.default.fileExists(atPath: cookiesURL.path) && !args.contains("--cookies") {
+            effectiveArgs = ["--cookies", cookiesURL.path] + args
+        }
+        let out = try YTDLP.shared.run(effectiveArgs, id: job.jobId) { [weak self] line, _ in
             guard let self else { return }
             let now = Date()
             if line.contains("[download]") && line.contains("%") {

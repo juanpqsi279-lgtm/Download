@@ -828,7 +828,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     import subprocess
     import sys
 
-    assert APP_VERSION == "2.0.0"
+    assert APP_VERSION == "2.1.0-beta.1"
     root = Path(__file__).resolve().parent.parent
 
     html_text = (root / "static" / "index.html").read_text(encoding="utf-8")
@@ -852,7 +852,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
 
     notes_path = root / "scripts" / "release_notes.json"
     notes_data = json.loads(notes_path.read_text(encoding="utf-8"))
-    expected_versions = ["2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
+    expected_versions = ["2.1.0-beta.1", "2.0.0", "1.8.0", "1.7.3", "1.7.2", "1.7.1", "1.7.0", "1.6.1", "1.6.0", "1.5.0", "1.4.0", "1.3.0", "1.2.0", "1.1.0", "1.0.0"]
     for ver in expected_versions:
         assert ver in notes_data, f"Missing {ver} in release_notes.json"
         assert ver in app_js, f"Missing {ver} in WHATS_NEW_HISTORY"
@@ -876,7 +876,7 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
             sys.executable,
             str(root / "scripts" / "generate_altstore_source.py"),
             "--tag",
-            "v2.0.0",
+            "v2.1.0-beta.1",
             "--size",
             "123456",
             "--existing",
@@ -894,11 +894,11 @@ def test_v173_player_ui_whats_new_and_clean_release_notes(tmp_path: Path) -> Non
     )
     assert proc.returncode == 0, proc.stderr
     generated = json.loads(out_json.read_text(encoding="utf-8"))
-    assert generated["apps"][0]["versions"][0]["version"] == "2.0.0"
+    assert generated["apps"][0]["versions"][0]["version"] == "2.1.0-beta.1"
     assert "oto music" not in out_json.read_text(encoding="utf-8").lower()
     assert "liquid glass" not in out_json.read_text(encoding="utf-8").lower()
-    assert "2.0.0" in out_title.read_text(encoding="utf-8")
-    assert "2.0.0" in out_body.read_text(encoding="utf-8")
+    assert "2.1.0-beta.1" in out_title.read_text(encoding="utf-8")
+    assert "2.1.0-beta.1" in out_body.read_text(encoding="utf-8")
 
 
 def test_video_subtitles_srt_to_vtt_and_cinema_drawer_markup(tmp_path: Path, monkeypatch) -> None:
@@ -1608,6 +1608,234 @@ def test_mutagen_fast_probe_and_real_embedded_metadata(tmp_path: Path, monkeypat
                 for s in (probe.get("streams") or [])
             )
             assert has_pic, f"Missing embedded pic stream for {fpath.name}"
+
+
+def test_ytmusic_resolver_matching_and_guards() -> None:
+    from app.ytmusic_service import (
+        extract_youtube_video_id,
+        normalize_match_text,
+        parse_clock_duration,
+        score_ytm_candidate,
+    )
+
+    assert extract_youtube_video_id("https://music.youtube.com/watch?v=kJQP7kiw5Fk&list=PL1") == "kJQP7kiw5Fk"
+    assert extract_youtube_video_id("https://youtu.be/fJ9rUzIMcZQ?t=30") == "fJ9rUzIMcZQ"
+    assert extract_youtube_video_id("https://www.youtube.com/shorts/FXovf5dsRTw") == "FXovf5dsRTw"
+    assert extract_youtube_video_id("https://vimeo.com/123456") is None
+    assert parse_clock_duration("3:48") == 228
+    assert parse_clock_duration("1:02:03") == 3723
+    assert normalize_match_text("Canción (Official Music Video) [4K]") == "cancion"
+
+    assert (
+        score_ytm_candidate(
+            "Despacito (Official Video)",
+            "Luis Fonsi & Daddy Yankee",
+            281,
+            "Despacito",
+            "Luis Fonsi & Daddy Yankee",
+            228,
+        )
+        is not None
+    )
+    assert (
+        score_ytm_candidate(
+            "Despacito",
+            "Luis Fonsi",
+            228,
+            "Despacito (Karaoke Version)",
+            "Luis Fonsi",
+            228,
+        )
+        is None
+    )
+
+
+def test_cookies_settings_upload_clear_and_error_detection(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    from app import config as cfg
+
+    monkeypatch.setattr(cfg, "USER_DATA_DIR", tmp_path)
+    monkeypatch.setattr(cfg, "SETTINGS_FILE", tmp_path / "settings.json")
+
+    assert cfg.normalize_cookie_browser(" Firefox ") == "firefox"
+    assert cfg.normalize_cookie_browser("") == ""
+    with pytest.raises(ValueError):
+        cfg.normalize_cookie_browser("unsupported")
+
+    assert cfg.is_cookie_extraction_error("ERROR: Could not copy Chrome cookie database.")
+    assert cfg.is_cookie_extraction_error("Failed to decrypt with DPAPI")
+    assert not cfg.is_cookie_extraction_error("ERROR: Video unavailable")
+
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    client = TestClient(app)
+    resp = client.post("/api/settings", json={"cookies_browser": "firefox", "prefer_ytmusic_audio": False})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["settings"]["cookies_browser"] == "firefox"
+    assert body["settings"]["prefer_ytmusic_audio"] is False
+    assert body["cookies_status"]["source"] == "browser"
+
+    up = client.post(
+        "/api/settings/cookies/upload",
+        json={"content": "# Netscape HTTP Cookie File\n.youtube.com\tTRUE\t/\tTRUE\t0\tTEST\t1\n"},
+    )
+    assert up.status_code == 200
+    assert up.json()["cookies_status"]["source"] == "file"
+    assert (tmp_path / "cookies.txt").is_file()
+
+    clr = client.post("/api/settings/cookies/clear", json={"clear_browser": True})
+    assert clr.status_code == 200
+    assert clr.json()["cookies_status"]["active"] is False
+    assert not (tmp_path / "cookies.txt").is_file()
+
+
+def test_usb_shuffle_derangement_moves_every_track(tmp_path: Path, monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from app import usb_service as usb
+    from app.main import app
+
+    for n in (2, 3, 5, 25, 100):
+        for _ in range(50):
+            perm = usb.sattolo_derangement_indices(n)
+            assert len(perm) == n
+            assert set(perm) == set(range(n))
+            assert all(pos != orig for pos, orig in enumerate(perm))
+
+    usb_root = tmp_path / "usb"
+    names = [
+        "01 - Alpha.mp3",
+        "02 - Beta.mp3",
+        "03 - Gamma.mp3",
+        "04 - Delta.mp3",
+        "05 - Epsilon.mp3",
+        "06 - Zeta.mp3",
+    ]
+    usb_root.mkdir(parents=True, exist_ok=True)
+    for name in names:
+        (usb_root / name).write_bytes(b"AUDIO")
+
+    fake_drive = _make_fake_usb_drive(usb_root)
+    monkeypatch.setattr(usb, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setenv("DOWNLOAD_DESKTOP", "1")
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/usb/organize",
+        json={
+            "root": str(usb_root),
+            "target_rel": "",
+            "strategy": "shuffle_derangement",
+            "car_safe": True,
+        },
+    )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["affected"] == 6
+    assert data["fixed_points"] == 0
+    assert data["algorithm"] == "sattolo_derangement"
+
+    after = sorted(p.name for p in usb_root.iterdir() if p.is_file() and p.suffix.lower() == ".mp3")
+    assert len(after) == len(names)
+    for idx, (orig, cur) in enumerate(zip(names, after)):
+        assert usb.strip_track_number_prefix(Path(orig).stem) != usb.strip_track_number_prefix(Path(cur).stem), (
+            f"Track stayed at slot {idx}: {cur}"
+        )
+
+
+def test_usb_and_library_batch_audio_convert_preserves_tags(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    import json
+    import subprocess
+    import time
+    from fastapi.testclient import TestClient
+    from app import config as cfg
+    from app import library_service as lib
+    from app import usb_service as usb
+    from app.main import app
+
+    ffmpeg = cfg.resolve_binary("ffmpeg")
+    ffprobe = cfg.resolve_binary("ffprobe")
+    if not ffmpeg or not ffprobe:
+        return
+
+    assert usb.natural_track_sort_key(Path("2 - B.mp3")) < usb.natural_track_sort_key(Path("10 - J.mp3"))
+
+    usb_root = tmp_path / "usb"
+    usb_root.mkdir(parents=True, exist_ok=True)
+    src = usb_root / "01 - Track Test.m4a"
+    subprocess.run(
+        [ffmpeg, "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-c:a", "aac", "-b:a", "128k", str(src)],
+        check=True,
+        capture_output=True,
+    )
+    png_bytes = bytes([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+        0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+        0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ])
+    lib._apply_audio_metadata_core(
+        src,
+        title="Conv Title",
+        artist="Conv Artist",
+        album="Conv Album",
+        cover_base64=base64.b64encode(png_bytes).decode("ascii"),
+        allow_sidecar_fallback=False,
+        source="usb",
+    )
+
+    fake_drive = _make_fake_usb_drive(usb_root)
+    monkeypatch.setattr(usb, "list_usb_drives", lambda: [fake_drive])
+    monkeypatch.setenv("DOWNLOAD_DESKTOP", "1")
+
+    client = TestClient(app)
+    resp = client.post(
+        "/api/usb/convert",
+        json={
+            "scope": "usb",
+            "root": str(usb_root),
+            "target_rel": "",
+            "target_format": "mp3",
+            "bitrate": 192,
+            "delete_originals": True,
+            "car_safe": True,
+        },
+    )
+    assert resp.status_code == 200
+    job_id = resp.json()["job_id"]
+
+    job = resp.json()
+    for _ in range(80):
+        time.sleep(0.1)
+        poll = client.get(f"/api/downloads/{job_id}")
+        assert poll.status_code == 200
+        job = poll.json()
+        if job["status"] in {"completed", "error", "cancelled"}:
+            break
+
+    assert job["status"] == "completed", job
+    assert not src.exists(), "Original .m4a should be deleted"
+    out_mp3 = usb_root / "01 - Track Test.mp3"
+    assert out_mp3.is_file()
+
+    probe_proc = subprocess.run(
+        [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(out_mp3)],
+        capture_output=True,
+        check=True,
+    )
+    probe = json.loads(probe_proc.stdout.decode("utf-8"))
+    fmt_tags = {k.lower(): str(v) for k, v in (probe.get("format") or {}).get("tags", {}).items()}
+    assert fmt_tags.get("title") == "Conv Title"
+    assert fmt_tags.get("artist") == "Conv Artist"
+    assert fmt_tags.get("album") == "Conv Album"
+    assert any(
+        (s.get("disposition") or {}).get("attached_pic") == 1 or s.get("codec_type") == "video"
+        for s in (probe.get("streams") or [])
+    )
 
 
 

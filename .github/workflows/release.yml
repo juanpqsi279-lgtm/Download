@@ -78,7 +78,7 @@ jobs:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v2.0.0" }
+          $tag = if ($env:GITHUB_REF_NAME -and $env:GITHUB_REF_NAME.StartsWith("v")) { $env:GITHUB_REF_NAME } else { "v2.1.0-beta.1" }
           $ver = $tag.TrimStart("v")
 
           Push-Location desktop-rust
@@ -363,8 +363,8 @@ jobs:
 
       - name: Package Android APK artifacts
         run: |
-          TAG="${GITHUB_REF_NAME:-v2.0.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v2.0.0"; fi
+          TAG="${GITHUB_REF_NAME:-v2.1.0-beta.1}"
+          if [[ "$TAG" != v* ]]; then TAG="v2.1.0-beta.1"; fi
           mkdir -p dist
           ARM64_APK=$(find android/app/build/outputs/apk/release -name "*arm64-v8a*.apk" | head -n 1)
           UNIV_APK=$(find android/app/build/outputs/apk/release -name "*universal*.apk" | head -n 1)
@@ -418,8 +418,8 @@ jobs:
 
       - name: Package .ipa archive
         run: |
-          TAG="${GITHUB_REF_NAME:-v2.0.0}"
-          if [[ "$TAG" != v* ]]; then TAG="v2.0.0"; fi
+          TAG="${GITHUB_REF_NAME:-v2.1.0-beta.1}"
+          if [[ "$TAG" != v* ]]; then TAG="v2.1.0-beta.1"; fi
           APP_BUNDLE="ios/build/DerivedData/Build/Products/Release-iphoneos/ExclaimDownload.app"
           if [ ! -d "$APP_BUNDLE" ]; then
             echo "Missing ExclaimDownload.app"
@@ -476,4 +476,6 @@ jobs:
           name: ${{ env.RELEASE_TITLE }}
           body_path: release-body.md
           generate_release_notes: false
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ contains(github.ref_name, '-') && 'false' || 'true' }}
           files: release-assets/*

@@ -493,6 +493,17 @@
                   <span class="ios-slider"></span>
                 </span>
               </label>
+
+              <label class="inset-row switch-row" id="ytmAudioSwitchRow" hidden>
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Audio oficial de YouTube Music (Estudio)</span>
+                  <span class="inset-row-sub">Busca la pista oficial de álbum sin intros ni ruido de videoclip</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="preferYtmAudio" checked>
+                  <span class="ios-slider"></span>
+                </span>
+              </label>
             </div>
 
             <button type="button" class="apple-primary-cta" id="startDownloadBtn">
@@ -1283,6 +1294,10 @@
                 <input type="checkbox" id="usbOptNumbering">
                 <span>Numerar pistas (01, 02...)</span>
               </label>
+              <label class="usb-switch-pill" title="Resuelve enlaces de YouTube / YouTube Music hacia la pista oficial de estudio (Art Track) cuando está disponible">
+                <input type="checkbox" id="usbOptYtmAudio" checked>
+                <span>Audio oficial de YouTube Music (Estudio)</span>
+              </label>
             </div>
 
             <!-- Analyzed Link Preview -->
@@ -1355,9 +1370,12 @@
               <div class="usb-breadcrumbs" id="usbBreadcrumbs"></div>
               <div class="usb-browser-controls">
                 <input type="search" id="usbSearchInput" class="apple-text-input usb-search-input" placeholder="Buscar en esta carpeta...">
+                <button type="button" class="apple-blue-pill" id="usbShuffleBtn" title="Aleatoriza el orden con algoritmo Sattolo (desarreglo total): ninguna canción conserva su misma posición">🔀 Aleatorizar orden</button>
+                <button type="button" class="apple-secondary-pill" id="usbConvertBtn" title="Convierte canciones ya descargadas en esta USB a MP3, M4A, FLAC, OPUS o WAV sin volver a descargarlas">🔄 Convertir formato</button>
                 <button type="button" class="apple-secondary-pill" id="usbNewFolderBtn">+ Nueva carpeta</button>
                 <select id="usbOrganizeSelect" class="apple-secondary-pill usb-org-select" aria-label="Organizar carpeta">
                   <option value="">Organizar carpeta...</option>
+                  <option value="shuffle_derangement">Aleatorizar orden (ninguna conserva posición)</option>
                   <option value="renumber">Numerar pistas (01, 02...)</option>
                   <option value="by_artist">Agrupar por Artista</option>
                   <option value="by_artist_album">Agrupar por Artista / Álbum</option>
@@ -1386,6 +1404,7 @@
                 <span id="usbSelectedCountLabel">0 seleccionados</span>
               </label>
               <div class="usb-selection-actions">
+                <button type="button" class="apple-secondary-pill" id="usbBatchConvertBtn">Convertir formato</button>
                 <button type="button" class="apple-secondary-pill" id="usbBatchTagBtn">Etiquetar lote</button>
                 <button type="button" class="apple-secondary-pill" id="usbBatchMoveBtn">Mover</button>
                 <button type="button" class="apple-secondary-pill usb-danger-pill" id="usbBatchDeleteBtn">Eliminar</button>
@@ -1414,7 +1433,7 @@
             <div class="settings-hero">
             <img src="/static/icon.png" alt="!Download" width="60" height="60">
             <h2>!Download</h2>
-            <p id="modalVersionSub">v1.8.0 · Juan Corporation</p>
+            <p id="modalVersionSub">v2.1.0-beta.1 · Juan Corporation</p>
           </div>
 
           <div class="inset-section">
@@ -1425,7 +1444,7 @@
               <div class="inset-row">
                 <div class="inset-row-main">
                   <span class="inset-row-title">¿Qué hay de nuevo?</span>
-                  <span class="inset-row-sub">Historial completo de mejoras desde v1.0.0 hasta v1.8.0</span>
+                  <span class="inset-row-sub">Historial completo de mejoras de !Download</span>
                 </div>
                 <button type="button" class="apple-blue-pill" id="openWhatsNewBtn">Ver novedades</button>
               </div>
@@ -1461,6 +1480,61 @@
                   <button type="button" class="apple-text-btn" id="modalChooseFolderBtn">Cambiar</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="inset-section" id="settingsYtmCookiesSection">
+            <div class="inset-section-header">
+              <span>YouTube Music y Cookies (Premium 256 kbps)</span>
+            </div>
+            <div class="inset-group">
+              <label class="inset-row switch-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Priorizar audio oficial de YouTube Music</span>
+                  <span class="inset-row-sub">Evita el audio de videoclips y usa pistas oficiales de estudio (Art Track)</span>
+                </div>
+                <span class="ios-switch">
+                  <input type="checkbox" id="settingsPreferYtmAudio" checked>
+                  <span class="ios-slider"></span>
+                </span>
+              </label>
+
+              <div class="inset-row" id="settingsCookiesBrowserRow">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Cookies del navegador</span>
+                  <span class="inset-row-sub">Opcional: desbloquea AAC 256 kbps (itag 141) si tienes Premium</span>
+                </div>
+                <select id="settingsCookiesBrowser" class="apple-select-pill settings-select" aria-label="Navegador para cookies">
+                  <option value="">Desactivado</option>
+                  <option value="firefox">Firefox (Recomendado)</option>
+                  <option value="chrome">Google Chrome</option>
+                  <option value="edge">Microsoft Edge</option>
+                  <option value="brave">Brave</option>
+                  <option value="opera">Opera</option>
+                  <option value="vivaldi">Vivaldi</option>
+                </select>
+              </div>
+
+              <div class="inset-row" id="settingsCookiesFileRow">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Archivo cookies.txt (Netscape)</span>
+                  <code class="path-code" id="settingsCookiesFileLabel">Sin archivo cargado</code>
+                </div>
+                <div class="settings-row-actions">
+                  <button type="button" class="apple-secondary-pill" id="settingsUploadCookiesBtn">Cargar cookies.txt</button>
+                  <button type="button" class="apple-text-btn" id="settingsClearCookiesBtn">Quitar</button>
+                  <input type="file" id="settingsCookiesFileInput" accept=".txt,text/plain" hidden>
+                </div>
+              </div>
+
+              <div class="inset-row">
+                <div class="inset-row-main">
+                  <span class="inset-row-title">Verificar sesión Premium</span>
+                  <span class="inset-row-sub" id="settingsCookiesTip">Consejo: en Windows, Firefox suele leerse directo; Chrome/Edge requieren exportarlo como cookies.txt.</span>
+                </div>
+                <button type="button" class="apple-blue-pill" id="settingsTestCookiesBtn">Probar cookies</button>
+              </div>
+              <div class="cookies-status-line" id="settingsCookiesStatus" hidden></div>
             </div>
           </div>
 
@@ -2053,6 +2127,75 @@
       <div class="modal-sheet-foot">
         <button type="button" class="apple-secondary-pill" id="cancelUsbCopyLibBtn">Cancelar</button>
         <button type="button" class="apple-primary-cta compact-cta" id="confirmUsbCopyLibBtn">Copiar a la USB</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Batch Audio Format Converter Modal (USB + Library) -->
+  <div class="apple-modal-backdrop" id="audioConvertModal" hidden>
+    <div class="apple-modal-sheet apple-card spring-reveal modal-compact" role="dialog" aria-modal="true" aria-labelledby="convModalTitle">
+      <div class="modal-sheet-head">
+        <div>
+          <h3 id="convModalTitle">Convertir formato de audio</h3>
+          <p class="modal-sheet-sub" id="convModalSub">Convierte sin volver a descargar, conservando metadatos y carátulas</p>
+        </div>
+        <button type="button" class="sheet-circle-btn modal-close-btn" id="closeConvModalBtn" aria-label="Cerrar">✕</button>
+      </div>
+
+      <p class="conv-eligible-note" id="convEligibleNote">Selecciona el formato y calidad de salida.</p>
+
+      <div class="usb-option-block">
+        <span class="usb-option-label">Formato de destino</span>
+        <div class="usb-pills-row" id="convFormatPills">
+          <button type="button" class="usb-fmt-pill is-selected" data-conv-fmt="mp3">MP3</button>
+          <button type="button" class="usb-fmt-pill" data-conv-fmt="m4a">M4A</button>
+          <button type="button" class="usb-fmt-pill" data-conv-fmt="flac">FLAC</button>
+          <button type="button" class="usb-fmt-pill" data-conv-fmt="opus">OPUS</button>
+          <button type="button" class="usb-fmt-pill" data-conv-fmt="wav">WAV</button>
+        </div>
+      </div>
+
+      <div class="usb-option-block" id="convBitrateBlock">
+        <span class="usb-option-label">Calidad / Bitrate</span>
+        <div class="usb-pills-row" id="convBitratePills">
+          <button type="button" class="usb-br-pill" data-conv-br="320">320k</button>
+          <button type="button" class="usb-br-pill" data-conv-br="256">256k</button>
+          <button type="button" class="usb-br-pill is-selected" data-conv-br="192">192k</button>
+          <button type="button" class="usb-br-pill" data-conv-br="128">128k</button>
+        </div>
+      </div>
+
+      <div class="conv-options-list">
+        <label class="usb-inline-check">
+          <input type="checkbox" id="convDeleteOriginals" checked>
+          <span>Reemplazar archivos originales al verificar cada conversión</span>
+        </label>
+        <label class="usb-inline-check" id="convCarSafeRow">
+          <input type="checkbox" id="convCarSafe">
+          <span>Compatibilidad autoestéreo / bocina (ID3v2.3 + FAT32)</span>
+        </label>
+        <label class="usb-inline-check" id="convIncludeSubfoldersRow">
+          <input type="checkbox" id="convIncludeSubfolders">
+          <span>Incluir subcarpetas de esta carpeta</span>
+        </label>
+      </div>
+
+      <div class="usb-progress-box conv-inline-progress" id="convInlineProgress" hidden>
+        <div class="usb-progress-top">
+          <strong id="convProgressTitle">Convirtiendo...</strong>
+          <span id="convProgressPercent">0%</span>
+        </div>
+        <div class="usb-storage-track">
+          <div class="usb-storage-fill is-burning" id="convProgressFill" style="width: 0%"></div>
+        </div>
+        <div class="usb-progress-foot">
+          <span id="convProgressStage">Preparando...</span>
+        </div>
+      </div>
+
+      <div class="modal-sheet-foot">
+        <button type="button" class="apple-secondary-pill" id="convCancelBtn">Cancelar</button>
+        <button type="button" class="apple-primary-cta compact-cta" id="convStartBtn">Convertir ahora</button>
       </div>
     </div>
   </div>

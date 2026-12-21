@@ -22,11 +22,16 @@ from app.config import (
     IS_FROZEN,
     STATIC_DIR,
     can_self_update,
+    cookies_status_summary,
     ensure_runtime_paths,
     get_download_dir,
     get_runtime_status,
+    is_cookie_extraction_error,
     is_desktop_mode,
     load_settings,
+    managed_cookies_file,
+    normalize_cookie_browser,
+    resolve_ytdlp_cookie_config,
     save_settings,
 )
 from app.jobs import TERMINAL_STATUSES, job_manager, translate_ytdlp_error
@@ -57,6 +62,7 @@ from app.platform_utils import open_path_in_os, reveal_in_file_manager
 from app.schemas import (
     AnalyzeRequest,
     AppUpdateRequest,
+    AudioConvertRequest,
     DownloadRequest,
     JobStatusResponse,
     LibraryRegisterRequest,
@@ -152,6 +158,7 @@ async def app_info() -> dict[str, object]:
         "github_repo": GITHUB_REPO,
         "download_dir": str(get_download_dir()),
         "settings": load_settings(),
+        "cookies_status": cookies_status_summary(),
         "tools": get_runtime_status(),
     }
 
@@ -170,9 +177,144 @@ async def update_settings(req: SettingsUpdateRequest) -> dict[str, object]:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"No se pudo usar esa carpeta: {exc}") from exc
         patch["download_dir"] = str(candidate.resolve())
+    if req.cookies_browser is not None:
+        try:
+            patch["cookies_browser"] = normalize_cookie_browser(req.cookies_browser)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if req.cookies_file is not None:
+        cleaned_cf = req.cookies_file.strip()
+        if cleaned_cf and not Path(cleaned_cf).is_file():
+            raise HTTPException(status_code=400, detail="El archivo cookies.txt indicado no existe.")
+        patch["cookies_file"] = cleaned_cf
+    if req.prefer_ytmusic_audio is not None:
+        patch["prefer_ytmusic_audio"] = req.prefer_ytmusic_audio
 
     updated = save_settings(patch)
-    return {"settings": updated, "download_dir": str(get_download_dir())}
+    return {
+        "settings": updated,
+        "download_dir": str(get_download_dir()),
+        "cookies_status": cookies_status_summary(),
+    }
+
+
+@app.post("/api/settings/cookies/upload")
+async def upload_cookies_file(request: Request) -> dict[str, object]:
+    ctype = (request.headers.get("content-type") or "").lower()
+    raw_text = ""
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            raise HTTPException(status_code=400, detail="No se recibió ningún archivo cookies.txt.")
+        raw_bytes = await upload.read()
+        raw_text = raw_bytes.decode("utf-8", errors="ignore")
+    else:
+        data = await request.json()
+        raw_text = str(data.get("content") or "")
+
+    if not raw_text.strip():
+        raise HTTPException(status_code=400, detail="El archivo cookies.txt está vacío.")
+
+    dest = managed_cookies_file()
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(raw_text, encoding="utf-8")
+    updated = save_settings({"cookies_file": str(dest)})
+    return {
+        "ok": True,
+        "path": str(dest),
+        "settings": updated,
+        "cookies_status": cookies_status_summary(),
+        "message": "Archivo cookies.txt guardado correctamente.",
+    }
+
+
+@app.post("/api/settings/cookies/clear")
+async def clear_cookies_settings(request: Request) -> dict[str, object]:
+    clear_browser = False
+    try:
+        payload = await request.json()
+        clear_browser = bool(payload.get("clear_browser"))
+    except Exception:
+        pass
+    managed = managed_cookies_file()
+    if managed.is_file():
+        with suppress(OSError):
+            managed.unlink()
+    patch: dict[str, object] = {"cookies_file": ""}
+    if clear_browser:
+        patch["cookies_browser"] = ""
+    updated = save_settings(patch)
+    return {
+        "ok": True,
+        "settings": updated,
+        "cookies_status": cookies_status_summary(),
+        "message": "Cookies eliminadas correctamente.",
+    }
+
+
+@app.post("/api/settings/cookies/test")
+async def test_cookies_settings() -> dict[str, object]:
+    cookie_cfg = resolve_ytdlp_cookie_config()
+    if not cookie_cfg:
+        return {
+            "ok": False,
+            "premium_detected": False,
+            "max_audio_abr": 0,
+            "source": "none",
+            "message": "No hay navegador ni archivo cookies.txt configurado.",
+        }
+    source = "file" if "cookiefile" in cookie_cfg else "browser"
+
+    def _probe() -> dict[str, object]:
+        from yt_dlp import YoutubeDL
+        from app.media_service import build_base_ydl_opts
+
+        opts = {**build_base_ydl_opts(), **cookie_cfg, "skip_download": True, "socket_timeout": 15}
+        try:
+            with YoutubeDL(opts) as ydl:
+                info = ydl.extract_info("https://music.youtube.com/watch?v=FXovf5dsRTw", download=False)
+        except Exception as exc:
+            err_text = str(exc)
+            if is_cookie_extraction_error(err_text):
+                msg = (
+                    "No se pudieron leer las cookies del navegador (puede estar abierto o cifrado con "
+                    "DPAPI/Keyring). Recomendación: usa Firefox o exporta cookies.txt en formato Netscape."
+                )
+            else:
+                msg = f"No se pudo verificar la sesión con YouTube Music: {err_text}"
+            return {
+                "ok": False,
+                "premium_detected": False,
+                "max_audio_abr": 0,
+                "source": source,
+                "message": msg,
+            }
+
+        has_141 = False
+        max_abr = 0
+        for fmt in (info.get("formats") or []) if isinstance(info, dict) else []:
+            if str(fmt.get("format_id") or "") == "141":
+                has_141 = True
+            if (fmt.get("vcodec") or "none") == "none" and (fmt.get("acodec") or "none") != "none":
+                abr = int(round(float(fmt.get("abr") or 0)))
+                if abr > max_abr:
+                    max_abr = abr
+        premium = has_141 or max_abr >= 200
+        message = (
+            f"¡Sesión Premium activa! Audio máximo detectado: {max_abr} kbps (incluye AAC 256k / itag 141)."
+            if premium
+            else f"Cookies leídas correctamente, pero no se detectó stream Premium 256k (audio máximo actual: ~{max_abr} kbps)."
+        )
+        return {
+            "ok": True,
+            "premium_detected": premium,
+            "max_audio_abr": max_abr,
+            "source": source,
+            "message": message,
+        }
+
+    return await asyncio.to_thread(_probe)
 
 
 @app.get("/api/updates/check")
@@ -703,6 +845,29 @@ async def api_usb_organize(req: UsbOrganizeRequest) -> dict[str, object]:
         )
     except Exception as exc:
         _raise_usb_http_error(exc)
+
+
+@app.post("/api/usb/convert")
+async def api_usb_convert(req: AudioConvertRequest) -> JobStatusResponse:
+    _require_desktop_usb()
+    try:
+        req_usb = req.model_copy(update={"scope": "usb"})
+        job = job_manager.create_convert_job(req_usb)
+        return job.to_response()
+    except Exception as exc:
+        _raise_usb_http_error(exc)
+
+
+@app.post("/api/library/convert")
+async def api_library_convert(req: AudioConvertRequest) -> JobStatusResponse:
+    try:
+        req_lib = req.model_copy(update={"scope": "library"})
+        job = job_manager.create_convert_job(req_lib)
+        return job.to_response()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 @app.post("/api/usb/copy-from-library")

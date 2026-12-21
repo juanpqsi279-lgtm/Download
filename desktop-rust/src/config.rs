@@ -12,12 +12,20 @@ use std::os::windows::process::CommandExt;
 
 pub const APP_NAME: &str = "!Download";
 pub const APP_DEVELOPER: &str = "Juan Corporation";
-pub const APP_VERSION: &str = "2.0.0";
+pub const APP_VERSION: &str = "2.1.0-beta.1";
 
 #[cfg(windows)]
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static SETTINGS_LOCK: Mutex<()> = Mutex::new(());
+
+pub const ALLOWED_COOKIE_BROWSERS: &[&str] = &[
+    "firefox", "chrome", "edge", "brave", "opera", "vivaldi", "chromium", "safari",
+];
+
+fn default_true_opt() -> Option<bool> {
+    Some(true)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppSettings {
@@ -25,6 +33,21 @@ pub struct AppSettings {
     pub download_dir: Option<String>,
     #[serde(default)]
     pub theme: Option<String>,
+    #[serde(default)]
+    pub cookies_browser: Option<String>,
+    #[serde(default)]
+    pub cookies_file: Option<String>,
+    #[serde(default = "default_true_opt")]
+    pub prefer_ytmusic_audio: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SettingsPatch {
+    pub download_dir: Option<String>,
+    pub theme: Option<String>,
+    pub cookies_browser: Option<String>,
+    pub cookies_file: Option<String>,
+    pub prefer_ytmusic_audio: Option<bool>,
 }
 
 pub fn hide_console_if_windows(cmd: &mut Command) {
@@ -124,21 +147,126 @@ pub fn default_download_dir() -> PathBuf {
         .join("!Download")
 }
 
+pub fn managed_cookies_file() -> PathBuf {
+    user_data_dir().join("cookies.txt")
+}
+
+pub fn normalize_cookie_browser(raw: &str) -> Result<String, String> {
+    let clean = raw.trim().to_ascii_lowercase();
+    if clean.is_empty() {
+        return Ok(String::new());
+    }
+    if ALLOWED_COOKIE_BROWSERS.contains(&clean.as_str()) {
+        return Ok(clean);
+    }
+    Err(format!(
+        "Navegador de cookies no soportado: {clean}. Usa firefox, chrome, edge, brave, opera, vivaldi, chromium o safari."
+    ))
+}
+
+pub fn resolve_ytdlp_cookie_args() -> Vec<String> {
+    let settings = load_settings();
+    if let Some(cf) = settings.cookies_file.as_deref() {
+        let trimmed = cf.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return vec!["--cookies".into(), p.to_string_lossy().to_string()];
+            }
+        }
+    }
+    let managed = managed_cookies_file();
+    if managed.is_file() {
+        return vec!["--cookies".into(), managed.to_string_lossy().to_string()];
+    }
+    if let Some(br) = settings.cookies_browser.as_deref() {
+        let clean = br.trim().to_ascii_lowercase();
+        if ALLOWED_COOKIE_BROWSERS.contains(&clean.as_str()) {
+            return vec!["--cookies-from-browser".into(), clean];
+        }
+    }
+    Vec::new()
+}
+
+pub fn is_cookie_extraction_error(stderr: &str) -> bool {
+    let low = stderr.to_ascii_lowercase();
+    [
+        "could not copy",
+        "dpapi",
+        "cookie database",
+        "failed to decrypt",
+        "cookies from",
+        "keyring",
+        "secretstorage",
+    ]
+    .iter()
+    .any(|needle| low.contains(needle))
+}
+
+pub fn cookies_status_summary() -> Value {
+    let settings = load_settings();
+    let mut source = "none";
+    let mut active = false;
+    let mut detail = Value::Null;
+
+    if let Some(cf) = settings.cookies_file.as_deref() {
+        let trimmed = cf.trim();
+        if !trimmed.is_empty() && Path::new(trimmed).is_file() {
+            source = "file";
+            active = true;
+            detail = json!(trimmed);
+        }
+    }
+    if !active {
+        let managed = managed_cookies_file();
+        if managed.is_file() {
+            source = "file";
+            active = true;
+            detail = json!(managed.to_string_lossy().to_string());
+        }
+    }
+    if !active {
+        if let Some(br) = settings.cookies_browser.as_deref() {
+            let clean = br.trim().to_ascii_lowercase();
+            if ALLOWED_COOKIE_BROWSERS.contains(&clean.as_str()) {
+                source = "browser";
+                active = true;
+                detail = json!(clean);
+            }
+        }
+    }
+
+    json!({
+        "active": active,
+        "source": source,
+        "detail": detail,
+        "cookies_browser": settings.cookies_browser.unwrap_or_default(),
+        "cookies_file": settings.cookies_file.unwrap_or_default(),
+        "managed_file_exists": managed_cookies_file().is_file(),
+    })
+}
+
 pub fn load_settings() -> AppSettings {
     let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = settings_file();
     if let Ok(raw) = fs::read_to_string(path) {
-        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&raw) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&raw) {
+            if parsed.prefer_ytmusic_audio.is_none() {
+                parsed.prefer_ytmusic_audio = Some(true);
+            }
             return parsed;
         }
     }
     AppSettings {
         download_dir: None,
         theme: Some("dark".to_string()),
+        cookies_browser: Some(String::new()),
+        cookies_file: Some(String::new()),
+        prefer_ytmusic_audio: Some(true),
     }
 }
 
-pub fn save_settings(download_dir: Option<String>, theme: Option<String>) -> AppSettings {
+pub fn save_settings(patch: SettingsPatch) -> AppSettings {
     let _guard = SETTINGS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let path = settings_file();
     if let Some(parent) = path.parent() {
@@ -149,11 +277,25 @@ pub fn save_settings(download_dir: Option<String>, theme: Option<String>) -> App
     } else {
         AppSettings::default()
     };
-    if let Some(dd) = download_dir {
+    if let Some(dd) = patch.download_dir {
         current.download_dir = Some(dd);
     }
-    if let Some(th) = theme {
+    if let Some(th) = patch.theme {
         current.theme = Some(th);
+    }
+    if let Some(br) = patch.cookies_browser {
+        if let Ok(clean) = normalize_cookie_browser(&br) {
+            current.cookies_browser = Some(clean);
+        }
+    }
+    if let Some(cf) = patch.cookies_file {
+        current.cookies_file = Some(cf.trim().to_string());
+    }
+    if let Some(pref) = patch.prefer_ytmusic_audio {
+        current.prefer_ytmusic_audio = Some(pref);
+    }
+    if current.prefer_ytmusic_audio.is_none() {
+        current.prefer_ytmusic_audio = Some(true);
     }
     if let Ok(body) = serde_json::to_string_pretty(&current) {
         let _ = fs::write(&path, body);
@@ -286,6 +428,16 @@ pub fn get_runtime_status() -> Value {
 
     let packaged = is_packaged_app();
     let can_update = crate::updater::can_self_update_now();
+    let cookies_status = cookies_status_summary();
+    let cookies_active = cookies_status
+        .get("active")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let cookies_source = cookies_status
+        .get("source")
+        .and_then(Value::as_str)
+        .unwrap_or("none")
+        .to_string();
 
     json!({
         "name": APP_NAME,
@@ -298,6 +450,9 @@ pub fn get_runtime_status() -> Value {
         "portable": crate::updater::is_portable_windows_install(),
         "download_dir": get_download_dir().to_string_lossy(),
         "settings": load_settings(),
+        "cookies_active": cookies_active,
+        "cookies_source": cookies_source,
+        "cookies_status": cookies_status,
         "tools": tools,
         "engine": "rust-native",
         "rust_beta": false,

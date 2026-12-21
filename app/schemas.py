@@ -88,12 +88,14 @@ class DownloadRequest(BaseModel):
     embed_metadata: bool = True
     title_hint: str | None = Field(default=None, max_length=300)
     is_playlist: bool = False
-    playlist_items: list[int] | None = Field(default=None, max_length=200)
+    playlist_items: list[int] | None = Field(default=None, max_length=1000)
+    playlist_urls: list[dict[str, object]] | None = Field(default=None, max_length=1000)
     usb_drive_root: str | None = Field(default=None, max_length=512)
     usb_target_rel: str | None = Field(default=None, max_length=512)
     usb_car_safe: bool = False
     usb_numbering: bool = False
     usb_create_playlist_folder: bool = True
+    prefer_ytmusic_audio: bool = True
 
 
 class JobStatusResponse(BaseModel):
@@ -121,6 +123,9 @@ class JobStatusResponse(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     download_dir: str | None = Field(default=None, max_length=512)
     theme: Literal["dark", "light", "amoled", "system"] | None = None
+    cookies_browser: str | None = Field(default=None, max_length=32)
+    cookies_file: str | None = Field(default=None, max_length=1024)
+    prefer_ytmusic_audio: bool | None = None
 
 
 class OpenPathRequest(BaseModel):
@@ -210,8 +215,20 @@ class UsbMoveRequest(BaseModel):
 class UsbOrganizeRequest(BaseModel):
     root: str = Field(..., min_length=1, max_length=512)
     target_rel: str = Field(default="", max_length=512)
-    strategy: Literal["renumber", "by_artist", "by_artist_album", "fat32_clean"]
+    strategy: Literal["renumber", "by_artist", "by_artist_album", "fat32_clean", "shuffle_derangement"]
     car_safe: bool = False
+
+
+class AudioConvertRequest(BaseModel):
+    scope: Literal["usb", "library"] = "usb"
+    root: str | None = Field(default=None, max_length=512)
+    target_rel: str = Field(default="", max_length=512)
+    paths: list[str] | None = Field(default=None, max_length=2000)
+    target_format: Literal["mp3", "m4a", "opus", "flac", "wav"] = "mp3"
+    bitrate: Literal[96, 128, 192, 256, 320] = 192
+    delete_originals: bool = True
+    car_safe: bool = False
+    include_subfolders: bool = False
 
 
 class UsbCopyLibraryRequest(BaseModel):

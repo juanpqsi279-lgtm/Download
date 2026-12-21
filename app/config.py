@@ -14,7 +14,7 @@ from typing import Any
 
 APP_NAME = "!Download"
 APP_DEVELOPER = "Juan Corporation"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0-beta.1"
 GITHUB_REPO = os.getenv("DOWNLOAD_GITHUB_REPO", "juanpqsi279-lgtm/Download")
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
@@ -68,12 +68,107 @@ def is_desktop_mode() -> bool:
     return os.getenv("DOWNLOAD_DESKTOP", "0") == "1" or IS_FROZEN
 
 
+ALLOWED_COOKIE_BROWSERS = (
+    "firefox",
+    "chrome",
+    "edge",
+    "brave",
+    "opera",
+    "vivaldi",
+    "chromium",
+    "safari",
+)
+
+
+def managed_cookies_file() -> Path:
+    """Path where uploaded Netscape cookies.txt files are stored."""
+    return USER_DATA_DIR / "cookies.txt"
+
+
+def normalize_cookie_browser(raw: str | None) -> str:
+    """Validate and normalize a browser name for yt-dlp cookie extraction."""
+    clean = (raw or "").strip().lower()
+    if not clean:
+        return ""
+    if clean not in ALLOWED_COOKIE_BROWSERS:
+        raise ValueError(
+            f"Navegador no soportado: {clean}. Usa uno de: {', '.join(ALLOWED_COOKIE_BROWSERS)}."
+        )
+    return clean
+
+
 def resolve_cookies_file() -> Path | None:
-    """Locate cookies.txt from COOKIES_FILE / APP_DIR first, then USER_DATA_DIR."""
-    for candidate in (Path(COOKIES_FILE), USER_DATA_DIR / "cookies.txt"):
+    """Locate cookies.txt from settings, COOKIES_FILE / APP_DIR, or USER_DATA_DIR."""
+    cfg_file = (load_settings().get("cookies_file") or "").strip()
+    candidates = []
+    if cfg_file:
+        candidates.append(Path(cfg_file))
+    candidates.extend((Path(COOKIES_FILE), managed_cookies_file()))
+    for candidate in candidates:
         if candidate.is_file():
             return candidate
     return None
+
+
+def resolve_ytdlp_cookie_config() -> dict[str, Any]:
+    """Return yt-dlp dict option for cookies file or browser extraction."""
+    cookies_path = resolve_cookies_file()
+    if cookies_path is not None:
+        return {"cookiefile": str(cookies_path)}
+    browser = (load_settings().get("cookies_browser") or "").strip().lower()
+    if browser in ALLOWED_COOKIE_BROWSERS:
+        return {"cookiesfrombrowser": (browser,)}
+    return {}
+
+
+def is_cookie_extraction_error(message: str | None) -> bool:
+    """Detect DPAPI/keyring/locked browser database failures from yt-dlp."""
+    low = (message or "").lower()
+    return any(
+        token in low
+        for token in (
+            "could not copy",
+            "dpapi",
+            "cookie database",
+            "failed to decrypt",
+            "cookies from",
+            "keyring",
+            "secretstorage",
+        )
+    )
+
+
+def cookies_status_summary() -> dict[str, Any]:
+    """Return current cookies source status for UI settings display."""
+    settings = load_settings()
+    cookies_path = resolve_cookies_file()
+    browser = (settings.get("cookies_browser") or "").strip().lower()
+    if cookies_path is not None:
+        return {
+            "active": True,
+            "source": "file",
+            "detail": str(cookies_path),
+            "cookies_browser": browser,
+            "cookies_file": settings.get("cookies_file") or "",
+            "managed_file_exists": managed_cookies_file().is_file(),
+        }
+    if browser in ALLOWED_COOKIE_BROWSERS:
+        return {
+            "active": True,
+            "source": "browser",
+            "detail": browser,
+            "cookies_browser": browser,
+            "cookies_file": settings.get("cookies_file") or "",
+            "managed_file_exists": managed_cookies_file().is_file(),
+        }
+    return {
+        "active": False,
+        "source": "none",
+        "detail": None,
+        "cookies_browser": browser,
+        "cookies_file": settings.get("cookies_file") or "",
+        "managed_file_exists": managed_cookies_file().is_file(),
+    }
 
 
 def can_self_update() -> bool:
@@ -184,10 +279,13 @@ def default_download_dir() -> Path:
 
 
 def load_settings() -> dict[str, Any]:
-    """Load persisted user preferences (theme and download directory)."""
+    """Load persisted user preferences (theme, download directory, YT Music and cookies)."""
     defaults: dict[str, Any] = {
         "theme": "dark",
         "download_dir": str(default_download_dir()),
+        "cookies_browser": "",
+        "cookies_file": "",
+        "prefer_ytmusic_audio": True,
     }
     if not SETTINGS_FILE.is_file():
         return defaults
@@ -198,6 +296,14 @@ def load_settings() -> dict[str, Any]:
                 defaults["theme"] = raw["theme"]
             if isinstance(raw.get("download_dir"), str) and raw["download_dir"].strip():
                 defaults["download_dir"] = raw["download_dir"].strip()
+            if isinstance(raw.get("cookies_browser"), str):
+                cb = raw["cookies_browser"].strip().lower()
+                if cb in ALLOWED_COOKIE_BROWSERS or cb == "":
+                    defaults["cookies_browser"] = cb
+            if isinstance(raw.get("cookies_file"), str):
+                defaults["cookies_file"] = raw["cookies_file"].strip()
+            if isinstance(raw.get("prefer_ytmusic_audio"), bool):
+                defaults["prefer_ytmusic_audio"] = raw["prefer_ytmusic_audio"]
     except Exception:
         pass
     return defaults

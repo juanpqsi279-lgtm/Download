@@ -3327,6 +3327,20 @@
           openMetadataModal(item);
         },
       });
+      if (window.ExclaimUSB && typeof window.ExclaimUSB.openAudioConvertModal === "function") {
+        actions.push({
+          icon: "🔄",
+          label: "Convertir formato (MP3 / M4A / FLAC...)",
+          onClick: () => {
+            closeTrackActionSheet();
+            window.ExclaimUSB.openAudioConvertModal({
+              scope: "library",
+              paths: [item.path],
+              label: item.title || item.filename,
+            });
+          },
+        });
+      }
     }
     if (item.album || item.folder_group) {
       const albKey = item.album || item.folder_group;

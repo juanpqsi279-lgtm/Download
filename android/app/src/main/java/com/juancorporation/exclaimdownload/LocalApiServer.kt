@@ -9,6 +9,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -170,6 +171,14 @@ class LocalApiServer(
             val status = runBlocking { withTimeoutOrNull(2500L) { app.ensureEngineReady() } }
             val ready = status?.ready == true
             val theme = prefs.getString("theme", "dark") ?: "dark"
+            val preferYtm = prefs.getBoolean("prefer_ytmusic_audio", true)
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            val cookiesStatus = JSONObject()
+                .put("active", cookiesFile.isFile)
+                .put("source", if (cookiesFile.isFile) "file" else "none")
+                .put("detail", if (cookiesFile.isFile) cookiesFile.name else JSONObject.NULL)
+                .put("cookies_file", if (cookiesFile.isFile) cookiesFile.name else "")
+                .put("cookies_browser", "")
             val payload = JSONObject().apply {
                 put("name", "!Download")
                 put("developer", "Juan Corporation")
@@ -184,8 +193,12 @@ class LocalApiServer(
                     "settings",
                     JSONObject()
                         .put("theme", theme)
-                        .put("download_dir", "Download/!Download"),
+                        .put("download_dir", "Download/!Download")
+                        .put("prefer_ytmusic_audio", preferYtm)
+                        .put("cookies_file", if (cookiesFile.isFile) cookiesFile.name else "")
+                        .put("cookies_browser", ""),
                 )
+                put("cookies_status", cookiesStatus)
                 put("tools", buildToolsJson(ready))
             }
             sendJson(output, 200, payload)
@@ -195,14 +208,150 @@ class LocalApiServer(
         if (method == "POST" && path == "/api/settings") {
             val req = JSONObject(bodyBytes.toString(StandardCharsets.UTF_8))
             val theme = req.optString("theme", "").trim()
+            val editor = prefs.edit()
             if (theme in setOf("dark", "light", "amoled", "system")) {
-                prefs.edit().putString("theme", theme).apply()
+                editor.putString("theme", theme)
             }
+            if (req.has("prefer_ytmusic_audio")) {
+                editor.putBoolean("prefer_ytmusic_audio", req.optBoolean("prefer_ytmusic_audio", true))
+            }
+            editor.apply()
             val currentTheme = prefs.getString("theme", "dark") ?: "dark"
+            val preferYtm = prefs.getBoolean("prefer_ytmusic_audio", true)
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            val cookiesStatus = JSONObject()
+                .put("active", cookiesFile.isFile)
+                .put("source", if (cookiesFile.isFile) "file" else "none")
+                .put("detail", if (cookiesFile.isFile) cookiesFile.name else JSONObject.NULL)
             val resp = JSONObject()
-                .put("settings", JSONObject().put("theme", currentTheme).put("download_dir", "Download/!Download"))
+                .put(
+                    "settings",
+                    JSONObject()
+                        .put("theme", currentTheme)
+                        .put("download_dir", "Download/!Download")
+                        .put("prefer_ytmusic_audio", preferYtm)
+                        .put("cookies_file", if (cookiesFile.isFile) cookiesFile.name else ""),
+                )
+                .put("cookies_status", cookiesStatus)
                 .put("download_dir", "Download/!Download")
             sendJson(output, 200, resp)
+            return
+        }
+
+        if (method == "POST" && path == "/api/settings/cookies/upload") {
+            val req = JSONObject(bodyBytes.toString(StandardCharsets.UTF_8))
+            val content = req.optString("content", "")
+            if (content.isBlank()) {
+                sendJson(output, 400, JSONObject().put("detail", "El archivo cookies.txt está vacío."))
+                return
+            }
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            cookiesFile.writeText(content, Charsets.UTF_8)
+            val cookiesStatus = JSONObject()
+                .put("active", true)
+                .put("source", "file")
+                .put("detail", cookiesFile.name)
+            sendJson(
+                output,
+                200,
+                JSONObject()
+                    .put("ok", true)
+                    .put("cookies_status", cookiesStatus)
+                    .put(
+                        "settings",
+                        JSONObject()
+                            .put("theme", prefs.getString("theme", "dark") ?: "dark")
+                            .put("prefer_ytmusic_audio", prefs.getBoolean("prefer_ytmusic_audio", true))
+                            .put("cookies_file", cookiesFile.name),
+                    )
+                    .put("message", "Archivo cookies.txt guardado correctamente."),
+            )
+            return
+        }
+
+        if (method == "POST" && path == "/api/settings/cookies/clear") {
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            if (cookiesFile.isFile) cookiesFile.delete()
+            sendJson(
+                output,
+                200,
+                JSONObject()
+                    .put("ok", true)
+                    .put(
+                        "cookies_status",
+                        JSONObject()
+                            .put("active", false)
+                            .put("source", "none")
+                            .put("detail", JSONObject.NULL),
+                    )
+                    .put(
+                        "settings",
+                        JSONObject()
+                            .put("theme", prefs.getString("theme", "dark") ?: "dark")
+                            .put("prefer_ytmusic_audio", prefs.getBoolean("prefer_ytmusic_audio", true))
+                            .put("cookies_file", ""),
+                    )
+                    .put("message", "Cookies eliminadas correctamente."),
+            )
+            return
+        }
+
+        if (method == "POST" && path == "/api/settings/cookies/test") {
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            if (!cookiesFile.isFile) {
+                sendJson(
+                    output,
+                    200,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("premium_detected", false)
+                        .put("max_audio_abr", 0)
+                        .put("source", "none")
+                        .put("message", "No hay archivo cookies.txt cargado."),
+                )
+                return
+            }
+            val result = runCatching {
+                val request = com.yausername.youtubedl_android.YoutubeDLRequest("https://music.youtube.com/watch?v=FXovf5dsRTw").apply {
+                    addOption("--dump-single-json")
+                    addOption("--no-warnings")
+                    addOption("--skip-download")
+                    addOption("--socket-timeout", "15")
+                    addOption("--cookies", cookiesFile.absolutePath)
+                }
+                val out = com.yausername.youtubedl_android.YoutubeDL.getInstance().execute(request)
+                val info = JSONObject(out.out)
+                val formats = info.optJSONArray("formats") ?: org.json.JSONArray()
+                var has141 = false
+                var maxAbr = 0
+                for (i in 0 until formats.length()) {
+                    val f = formats.optJSONObject(i) ?: continue
+                    if (f.optString("format_id") == "141") has141 = true
+                    if (f.optString("vcodec", "none") == "none" && f.optString("acodec", "none") != "none") {
+                        val abr = kotlin.math.round(f.optDouble("abr", 0.0)).toInt()
+                        if (abr > maxAbr) maxAbr = abr
+                    }
+                }
+                val premium = has141 || maxAbr >= 200
+                JSONObject()
+                    .put("ok", true)
+                    .put("premium_detected", premium)
+                    .put("max_audio_abr", maxAbr)
+                    .put("source", "file")
+                    .put(
+                        "message",
+                        if (premium) "¡Sesión Premium activa! Audio máximo detectado: $maxAbr kbps."
+                        else "Cookies válidas, sin stream Premium 256k (máximo: ~$maxAbr kbps).",
+                    )
+            }.getOrElse { exc ->
+                JSONObject()
+                    .put("ok", false)
+                    .put("premium_detected", false)
+                    .put("max_audio_abr", 0)
+                    .put("source", "file")
+                    .put("message", "No se pudo verificar la sesión: ${exc.message}")
+            }
+            sendJson(output, 200, result)
             return
         }
 
@@ -274,6 +423,16 @@ class LocalApiServer(
             } else {
                 null
             }
+            val playlistUrlsJson = req.optJSONArray("playlist_urls")
+            val playlistUrls = if (playlistUrlsJson != null) {
+                (0 until playlistUrlsJson.length()).mapNotNull { idx ->
+                    val obj = playlistUrlsJson.optJSONObject(idx) ?: return@mapNotNull null
+                    val u = obj.optString("url", "").trim()
+                    if (u.isBlank()) null else (u to obj.optString("title", "").ifBlank { null })
+                }.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
             val jobReq = DownloadManagerEngine.JobRequest(
                 url = url,
                 mode = req.optString("mode", "video"),
@@ -285,6 +444,8 @@ class LocalApiServer(
                 titleHint = req.optString("title_hint", "").ifBlank { null },
                 isPlaylist = isPlaylist,
                 playlistItems = playlistItems,
+                preferYtmAudio = req.optBoolean("prefer_ytmusic_audio", prefs.getBoolean("prefer_ytmusic_audio", true)),
+                playlistUrls = playlistUrls,
             )
             val job = engine.createJob(jobReq)
             sendJson(output, 200, job.toJson())

@@ -5,7 +5,7 @@ final class AppUpdater {
     static let githubRepo = "juanpqsi279-lgtm/Download"
 
     static func appVersion() -> String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.0.0"
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "2.1.0"
     }
 
     static func runtimeToolsJson() -> [String: Any] {

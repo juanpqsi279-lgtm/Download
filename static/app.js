@@ -4,9 +4,21 @@
   const THEME_STORAGE_KEY = "exclaim_download_theme";
   const HISTORY_STORAGE_KEY = "exclaim_download_history_v1";
   const WHATS_NEW_SEEN_KEY = "exclaim_download_whats_new_seen_version";
-  const FALLBACK_APP_VERSION = "2.0.0";
+  const FALLBACK_APP_VERSION = "2.1.0-beta.1";
 
   const WHATS_NEW_HISTORY = [
+    {
+      version: "2.1.0-beta.1",
+      title: "Beta: Audio oficial de YouTube Music, Cookies Premium, Desarreglo USB y Convertidor",
+      summary: "Resolución automática a audios oficiales de estudio de YouTube Music, cookies del navegador / cookies.txt para 256 kbps, aleatorización real Sattolo en USB y convertidor de formato por lotes sin volver a descargar.",
+      highlights: [
+        "Audio oficial de estudio de YouTube Music: resuelve enlaces y playlists de videos musicales a su versión oficial Art Track (ATV) en Windows, Linux, Android e iOS.",
+        "Cookies del navegador y cookies.txt en Ajustes: soporte para YouTube Music Premium (256 kbps / itag 141) con detector integrado y reintento automático si falla la extracción del navegador.",
+        "Aleatorizar orden en Modo USB: nuevo botón con algoritmo de desarreglo Sattolo (0 posiciones fijas) y reordenamiento físico FAT32 para bocinas y autoestéreos.",
+        "Convertidor de formato de audio por lotes: cambia canciones ya descargadas en USB o Biblioteca entre MP3, M4A, FLAC, OPUS y WAV sin volver a descargar, conservando metadatos y carátulas reales.",
+        "Auditoría integral y optimizaciones: exploración USB ~2x más rápida, soporte de playlists de hasta 1,000 pistas y limpieza automática de temporales (.exclaim_* y ytm_batch.txt).",
+      ],
+    },
     {
       version: "2.0.0",
       title: "Nueva generación en Rust + Tauri v2, Turbo USB 4x y más velocidad",
@@ -269,6 +281,8 @@
     folderPathText: document.getElementById("folderPathText"),
     quickFolderBtn: document.getElementById("quickFolderBtn"),
     embedMetadata: document.getElementById("embedMetadata"),
+    ytmAudioSwitchRow: document.getElementById("ytmAudioSwitchRow"),
+    preferYtmAudio: document.getElementById("preferYtmAudio"),
     startDownloadBtn: document.getElementById("startDownloadBtn"),
     downloadBtnText: document.getElementById("downloadBtnText"),
 
@@ -309,6 +323,17 @@
     modalFolderPath: document.getElementById("modalFolderPath"),
     modalOpenFolderBtn: document.getElementById("modalOpenFolderBtn"),
     modalChooseFolderBtn: document.getElementById("modalChooseFolderBtn"),
+    settingsPreferYtmAudio: document.getElementById("settingsPreferYtmAudio"),
+    settingsCookiesBrowserRow: document.getElementById("settingsCookiesBrowserRow"),
+    settingsCookiesBrowser: document.getElementById("settingsCookiesBrowser"),
+    settingsCookiesFileRow: document.getElementById("settingsCookiesFileRow"),
+    settingsCookiesFileLabel: document.getElementById("settingsCookiesFileLabel"),
+    settingsUploadCookiesBtn: document.getElementById("settingsUploadCookiesBtn"),
+    settingsClearCookiesBtn: document.getElementById("settingsClearCookiesBtn"),
+    settingsCookiesFileInput: document.getElementById("settingsCookiesFileInput"),
+    settingsTestCookiesBtn: document.getElementById("settingsTestCookiesBtn"),
+    settingsCookiesStatus: document.getElementById("settingsCookiesStatus"),
+    settingsCookiesTip: document.getElementById("settingsCookiesTip"),
     updateEngineBtn: document.getElementById("updateEngineBtn"),
     modalToolsGrid: document.getElementById("modalToolsGrid"),
     engineFeedback: document.getElementById("engineFeedback"),
@@ -624,6 +649,7 @@
 
         updateFolderDisplays(info.download_dir);
         renderTools(info.tools || {});
+        applyYtMusicAndCookiesUI(info);
 
         if (info.desktop_mode) {
           els.historySub.textContent = "Guardadas directamente en tu carpeta de descargas.";
@@ -641,6 +667,53 @@
       // Ignore silent initialization error
     }
     maybeShowWhatsNewOnStartup(activeVersion);
+  }
+
+  function setCookiesFeedback(message, kind = "") {
+    if (!els.settingsCookiesStatus) return;
+    if (!message) {
+      els.settingsCookiesStatus.hidden = true;
+      els.settingsCookiesStatus.textContent = "";
+      els.settingsCookiesStatus.className = "cookies-status-line";
+      return;
+    }
+    els.settingsCookiesStatus.hidden = false;
+    els.settingsCookiesStatus.textContent = message;
+    els.settingsCookiesStatus.className = `cookies-status-line${kind ? ` is-${kind}` : ""}`;
+  }
+
+  function applyYtMusicAndCookiesUI(info) {
+    const settings = (info && info.settings) || {};
+    const prefer = typeof settings.prefer_ytmusic_audio === "boolean" ? settings.prefer_ytmusic_audio : true;
+    if (els.preferYtmAudio) els.preferYtmAudio.checked = prefer;
+    if (els.settingsPreferYtmAudio) els.settingsPreferYtmAudio.checked = prefer;
+    const usbYtm = document.getElementById("usbOptYtmAudio");
+    if (usbYtm) usbYtm.checked = prefer;
+
+    if (els.settingsCookiesBrowserRow) {
+      els.settingsCookiesBrowserRow.hidden = isMobileNative();
+    }
+    if (els.settingsCookiesTip && isMobileNative()) {
+      els.settingsCookiesTip.textContent = "En móvil, exporta tu sesión de YouTube Music en formato Netscape (cookies.txt) y cárgala aquí para desbloquear AAC 256 kbps.";
+    }
+    if (els.settingsCookiesBrowser) {
+      els.settingsCookiesBrowser.value = settings.cookies_browser || "";
+    }
+    const cs = (info && info.cookies_status) || {};
+    if (els.settingsCookiesFileLabel) {
+      if (cs.source === "file" && cs.detail) {
+        const parts = String(cs.detail).split(/[\\/]/).filter(Boolean);
+        els.settingsCookiesFileLabel.textContent = parts.length ? parts[parts.length - 1] : String(cs.detail);
+        els.settingsCookiesFileLabel.title = String(cs.detail);
+      } else if (settings.cookies_file) {
+        const parts = String(settings.cookies_file).split(/[\\/]/).filter(Boolean);
+        els.settingsCookiesFileLabel.textContent = parts.length ? parts[parts.length - 1] : String(settings.cookies_file);
+        els.settingsCookiesFileLabel.title = String(settings.cookies_file);
+      } else {
+        els.settingsCookiesFileLabel.textContent = "Sin archivo cargado";
+        els.settingsCookiesFileLabel.title = "";
+      }
+    }
   }
 
   function updateFolderDisplays(dirPath) {
@@ -1207,6 +1280,9 @@
     els.tabAudio.setAttribute("aria-selected", String(!isVideo));
     els.videoPanel.hidden = !isVideo;
     els.audioPanel.hidden = isVideo;
+    if (els.ytmAudioSwitchRow) {
+      els.ytmAudioSwitchRow.hidden = isVideo;
+    }
   }
 
   function renderVideoOptions() {
@@ -1428,6 +1504,16 @@
     const playlistItems = isPlaylist
       ? Array.from(state.selectedPlaylistIndices).sort((a, b) => a - b)
       : null;
+    const playlistUrls = isPlaylist
+      ? (state.media.playlist_entries || [])
+          .filter((entry) => state.selectedPlaylistIndices.has(entry.index) && entry.url)
+          .sort((a, b) => a.index - b.index)
+          .map((entry) => ({
+            index: entry.index,
+            url: entry.url,
+            title: entry.title || null,
+          }))
+      : null;
 
     if (isPlaylist && (!playlistItems || playlistItems.length === 0)) {
       showError("Selecciona al menos un elemento de la playlist para descargar.");
@@ -1442,9 +1528,11 @@
       audio_format: state.selectedAudioFormat,
       audio_bitrate: state.selectedAudioBitrate,
       embed_metadata: els.embedMetadata.checked,
+      prefer_ytmusic_audio: els.preferYtmAudio ? Boolean(els.preferYtmAudio.checked) : true,
       title_hint: state.media.title,
       is_playlist: isPlaylist,
       playlist_items: playlistItems,
+      playlist_urls: playlistUrls && playlistUrls.length ? playlistUrls : null,
     };
 
     els.startDownloadBtn.disabled = true;
@@ -2213,6 +2301,162 @@
       if (hasIOSBridge()) {
         e.preventDefault();
         window.webkit.messageHandlers.iosBridge.postMessage({ action: "openExternalUrl", url: targetUrl });
+      }
+    });
+  }
+
+  async function syncPreferYtmSetting(enabled) {
+    const val = Boolean(enabled);
+    if (els.preferYtmAudio) els.preferYtmAudio.checked = val;
+    if (els.settingsPreferYtmAudio) els.settingsPreferYtmAudio.checked = val;
+    const usbYtm = document.getElementById("usbOptYtmAudio");
+    if (usbYtm) usbYtm.checked = val;
+    try {
+      const resp = await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prefer_ytmusic_audio: val }),
+      });
+      if (resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (state.appInfo && data.settings) state.appInfo.settings = data.settings;
+      }
+    } catch {}
+  }
+
+  if (els.preferYtmAudio) {
+    els.preferYtmAudio.addEventListener("change", () => syncPreferYtmSetting(els.preferYtmAudio.checked));
+  }
+  if (els.settingsPreferYtmAudio) {
+    els.settingsPreferYtmAudio.addEventListener("change", () => syncPreferYtmSetting(els.settingsPreferYtmAudio.checked));
+  }
+
+  if (els.settingsCookiesBrowser) {
+    els.settingsCookiesBrowser.addEventListener("change", async () => {
+      const browser = els.settingsCookiesBrowser.value || "";
+      setCookiesFeedback("Guardando navegador de cookies...");
+      try {
+        const resp = await fetch("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cookies_browser: browser }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "No se pudo guardar la configuración de cookies.");
+        if (state.appInfo) {
+          state.appInfo.settings = data.settings || state.appInfo.settings;
+          state.appInfo.cookies_status = data.cookies_status || state.appInfo.cookies_status;
+          applyYtMusicAndCookiesUI(state.appInfo);
+        }
+        setCookiesFeedback(
+          browser
+            ? `Navegador configurado: ${browser}. Pulsa "Probar cookies" para confirmar Premium.`
+            : "Extracción desde navegador desactivada.",
+          "ok"
+        );
+      } catch (err) {
+        setCookiesFeedback(err instanceof Error ? err.message : "Error guardando navegador.", "error");
+      }
+    });
+  }
+
+  if (els.settingsUploadCookiesBtn) {
+    els.settingsUploadCookiesBtn.addEventListener("click", async () => {
+      if (hasDesktopBridge() && typeof window.pywebview.api.select_cookies_file === "function" && !isMobileNative()) {
+        try {
+          const picked = await window.pywebview.api.select_cookies_file();
+          if (!picked) return;
+          const resp = await fetch("/api/settings", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cookies_file: picked }),
+          });
+          const data = await resp.json().catch(() => ({}));
+          if (!resp.ok) throw new Error(data.detail || "No se pudo guardar el archivo cookies.txt.");
+          if (state.appInfo) {
+            state.appInfo.settings = data.settings || state.appInfo.settings;
+            state.appInfo.cookies_status = data.cookies_status || state.appInfo.cookies_status;
+            applyYtMusicAndCookiesUI(state.appInfo);
+          }
+          setCookiesFeedback("Archivo cookies.txt vinculado correctamente.", "ok");
+        } catch (err) {
+          setCookiesFeedback(err instanceof Error ? err.message : "Error seleccionando cookies.txt.", "error");
+        }
+        return;
+      }
+      if (els.settingsCookiesFileInput) {
+        els.settingsCookiesFileInput.click();
+      }
+    });
+  }
+
+  if (els.settingsCookiesFileInput) {
+    els.settingsCookiesFileInput.addEventListener("change", async () => {
+      const file = els.settingsCookiesFileInput.files && els.settingsCookiesFileInput.files[0];
+      if (!file) return;
+      setCookiesFeedback("Subiendo cookies.txt...");
+      try {
+        const text = await file.text();
+        const resp = await fetch("/api/settings/cookies/upload", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ content: text, filename: file.name || "cookies.txt" }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "No se pudo subir cookies.txt.");
+        if (state.appInfo) {
+          state.appInfo.settings = data.settings || state.appInfo.settings;
+          state.appInfo.cookies_status = data.cookies_status || state.appInfo.cookies_status;
+          applyYtMusicAndCookiesUI(state.appInfo);
+        }
+        setCookiesFeedback(data.message || "Archivo cookies.txt cargado.", "ok");
+      } catch (err) {
+        setCookiesFeedback(err instanceof Error ? err.message : "Error cargando cookies.txt.", "error");
+      } finally {
+        els.settingsCookiesFileInput.value = "";
+      }
+    });
+  }
+
+  if (els.settingsClearCookiesBtn) {
+    els.settingsClearCookiesBtn.addEventListener("click", async () => {
+      try {
+        const resp = await fetch("/api/settings/cookies/clear", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clear_browser: false }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.detail || "No se pudieron eliminar las cookies.");
+        if (state.appInfo) {
+          state.appInfo.settings = data.settings || state.appInfo.settings;
+          state.appInfo.cookies_status = data.cookies_status || state.appInfo.cookies_status;
+          applyYtMusicAndCookiesUI(state.appInfo);
+        }
+        setCookiesFeedback(data.message || "Archivo cookies.txt eliminado.", "ok");
+      } catch (err) {
+        setCookiesFeedback(err instanceof Error ? err.message : "Error quitando cookies.", "error");
+      }
+    });
+  }
+
+  if (els.settingsTestCookiesBtn) {
+    els.settingsTestCookiesBtn.addEventListener("click", async () => {
+      els.settingsTestCookiesBtn.disabled = true;
+      els.settingsTestCookiesBtn.textContent = "Probando...";
+      setCookiesFeedback("Consultando YouTube Music para verificar AAC 256 kbps...");
+      try {
+        const resp = await fetch("/api/settings/cookies/test", { method: "POST" });
+        const data = await resp.json().catch(() => ({}));
+        setCookiesFeedback(
+          data.message || "No se pudo verificar la sesión.",
+          data.ok && data.premium_detected ? "ok" : (data.ok ? "" : "error")
+        );
+      } catch {
+        setCookiesFeedback("Error consultando el verificador de cookies.", "error");
+      } finally {
+        els.settingsTestCookiesBtn.disabled = false;
+        els.settingsTestCookiesBtn.textContent = "Probar cookies";
       }
     });
   }

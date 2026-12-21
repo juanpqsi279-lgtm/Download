@@ -1,9 +1,6 @@
 name: Beta Rust + Tauri v2 (!Download)
 
 on:
-  push:
-    tags:
-      - "v*-beta*"
   workflow_dispatch:
 
 permissions:

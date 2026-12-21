@@ -490,7 +490,7 @@ pub fn get_next_usb_track_number(dest_dir: &Path) -> usize {
     if max_num > 0 { max_num + 1 } else { audio_cnt + 1 }
 }
 
-fn is_ignored_entry(name: &str) -> bool {
+pub fn is_ignored_entry(name: &str) -> bool {
     let low = name.to_ascii_lowercase();
     matches!(
         low.as_str(),
@@ -505,7 +505,7 @@ fn is_ignored_entry(name: &str) -> bool {
             | "thumbs.db"
             | "desktop.ini"
     ) || low.starts_with("._")
-        || low.starts_with(".exclaim_tag_")
+        || low.starts_with(".exclaim_")
 }
 
 fn to_rel_posix(resolved: &Path, root_res: &Path) -> String {
@@ -652,9 +652,6 @@ pub fn browse_usb_directory_in(
                 let rel_parent = to_rel_posix(res.parent().unwrap_or(&root_res), &root_res);
                 let fp = if rel_parent.is_empty() { drive.label.as_str() } else { rel_parent.as_str() };
                 if let Some(mut item) = build_media_item(&res, "usb", fp, Some(&drive.label)) {
-                    // For USB tracks, cover presence must strictly come from embedded cover bytes
-                    let embedded_has_cover = probe_media_tags(&res).has_cover;
-                    item["has_cover"] = json!(embedded_has_cover);
                     item["rel_path"] = json!(rel);
                     item["usb_root"] = json!(drive.root_path);
                     total_media_bytes += item.get("size").and_then(Value::as_u64).unwrap_or(0);
@@ -831,6 +828,39 @@ pub fn move_usb_entries_in(
     Ok(json!({ "moved_count": moved, "errors": errors, "drive": drive }))
 }
 
+pub fn natural_track_sort_key(path: &Path) -> (u32, String) {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let bytes = stem.trim_start();
+    let digits_len = bytes.bytes().take_while(|b| b.is_ascii_digit()).count();
+    let num = if (1..=4).contains(&digits_len) {
+        bytes[..digits_len].parse::<u32>().unwrap_or(u32::MAX)
+    } else {
+        u32::MAX
+    };
+    (num, name.to_ascii_lowercase())
+}
+
+pub fn sattolo_derangement_indices(n: usize) -> Vec<usize> {
+    if n < 2 {
+        return (0..n).collect();
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    let mut state = Uuid::new_v4().as_u128() as u64 ^ (Uuid::new_v4().as_u128() >> 64) as u64;
+    if state == 0 {
+        state = 0x9e37_79b9_7f4a_7c15;
+    }
+    for i in (1..n).rev() {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        let rand_val = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+        let j = (rand_val as usize) % i; // strictly < i => single-cycle derangement (0 fixed points)
+        perm.swap(i, j);
+    }
+    perm
+}
+
 pub fn organize_usb_folder_in(
     drive_root: &str,
     target_rel: &str,
@@ -931,6 +961,73 @@ pub fn organize_usb_folder_in(
                 }
             }
             Ok(json!({ "affected": affected, "strategy": strategy }))
+        }
+        "shuffle_derangement" => {
+            if audio_files.len() < 2 {
+                return Ok(json!({
+                    "affected": 0,
+                    "strategy": strategy,
+                    "algorithm": "sattolo_derangement",
+                    "fixed_points": 0,
+                    "errors": [],
+                    "message": "Se necesitan al menos 2 canciones en esta carpeta para aleatorizar sin repetir posiciones.",
+                }));
+            }
+            let mut sorted_files = audio_files;
+            sorted_files.sort_by_key(|p| natural_track_sort_key(p));
+
+            let perm = sattolo_derangement_indices(sorted_files.len());
+            let ordered: Vec<PathBuf> = perm.iter().map(|&idx| sorted_files[idx].clone()).collect();
+            let width = if ordered.len() >= 100 { 3 } else { 2 };
+
+            let stage_dir = target_dir.join(format!(".exclaim_shuf_{}", Uuid::new_v4().simple()));
+            fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+
+            let mut staged: Vec<(PathBuf, PathBuf, String)> = Vec::with_capacity(ordered.len());
+            let mut errors: Vec<String> = Vec::new();
+            for (idx, src) in ordered.into_iter().enumerate() {
+                let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("pista");
+                let ext = src.extension().and_then(|s| s.to_str()).unwrap_or("mp3");
+                let base = strip_track_number_prefix(stem);
+                let final_name = sanitize_usb_name(
+                    &format!("{:0width$} - {base}.{ext}", idx + 1, width = width),
+                    false,
+                    car_safe,
+                    80,
+                );
+                let tmp = stage_dir.join(format!("slot_{idx}.{ext}"));
+                match fs::rename(&src, &tmp) {
+                    Ok(_) => staged.push((src, tmp, final_name)),
+                    Err(e) => errors.push(format!(
+                        "No se pudo preparar '{}': {e}",
+                        src.file_name().unwrap_or_default().to_string_lossy()
+                    )),
+                }
+            }
+            for (orig_src, tmp, final_name) in staged {
+                let dst = unique_target_path(&target_dir, &final_name);
+                match fs::rename(&tmp, &dst) {
+                    Ok(_) => affected += 1,
+                    Err(e) => {
+                        let _ = fs::rename(&tmp, &orig_src);
+                        errors.push(format!("No se pudo restaurar destino '{final_name}': {e}"));
+                    }
+                }
+            }
+            if let Ok(mut rd) = fs::read_dir(&stage_dir) {
+                if rd.next().is_none() {
+                    let _ = fs::remove_dir(&stage_dir);
+                }
+            }
+
+            Ok(json!({
+                "affected": affected,
+                "strategy": strategy,
+                "algorithm": "sattolo_derangement",
+                "fixed_points": 0,
+                "errors": errors,
+                "message": format!("Se aleatorizaron {affected} canciones con algoritmo Sattolo (ninguna conservó su posición anterior)."),
+            }))
         }
         "fat32_clean" => {
             for src in audio_files {

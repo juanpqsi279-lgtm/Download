@@ -5637,3 +5637,40 @@ body.np-open {
 .usb-copy-lib-info strong { font-size: 0.86rem; }
 .usb-copy-lib-info span { font-size: 0.75rem; color: var(--text-secondary); }
 
+.settings-select {
+  min-width: 170px;
+}
+
+.cookies-status-line {
+  padding: 10px 16px 12px;
+  font-size: 0.82rem;
+  color: var(--text-secondary);
+  border-top: 1px solid var(--separator);
+  line-height: 1.4;
+}
+
+.cookies-status-line.is-ok {
+  color: #30d158;
+}
+
+.cookies-status-line.is-error {
+  color: #ff453a;
+}
+
+.conv-eligible-note {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  margin: 0 0 12px;
+}
+
+.conv-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.conv-inline-progress {
+  margin-top: 10px;
+}
+

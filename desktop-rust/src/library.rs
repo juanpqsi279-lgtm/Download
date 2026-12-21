@@ -244,7 +244,11 @@ pub fn build_media_item(
         .map(|d| d.as_secs_f64())
         .unwrap_or(0.0);
 
-    let has_cover = tags.has_cover || find_folder_cover(path.parent()).is_some();
+    let has_cover = if source == "usb" {
+        tags.has_cover
+    } else {
+        tags.has_cover || find_folder_cover(path.parent()).is_some()
+    };
 
     Some(json!({
         "path": clean_windows_prefix(path),

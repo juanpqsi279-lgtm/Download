@@ -29,7 +29,7 @@ class DownloadManagerEngine(private val app: DownloadApp) {
 
     private val tempSuffixes = setOf("part", "ytdl", "temp", "tmp")
     private val imageSuffixes = setOf("webp", "jpg", "jpeg", "png", "gif")
-    private val metaSuffixes = setOf("json", "description", "xml")
+    private val metaSuffixes = setOf("json", "description", "xml", "txt")
 
     private val sizeLineRegex = Regex("""of\s+~?\s*([\d.]+)\s*(GiB|MiB|KiB|GB|MB|KB|B)""", RegexOption.IGNORE_CASE)
     private val speedLineRegex = Regex("""at\s+([\d.]+)\s*(GiB|MiB|KiB|GB|MB|KB|B)/s""", RegexOption.IGNORE_CASE)
@@ -46,6 +46,8 @@ class DownloadManagerEngine(private val app: DownloadApp) {
         val titleHint: String?,
         val isPlaylist: Boolean = false,
         val playlistItems: List<Int>? = null,
+        val preferYtmAudio: Boolean = true,
+        val playlistUrls: List<Pair<String, String?>>? = null,
     )
 
     class JobRecord(
@@ -240,17 +242,49 @@ class DownloadManagerEngine(private val app: DownloadApp) {
             notifySubscribers(job)
             DownloadForegroundService.updateProgress(app, displayTitle, job.stage, 0, true)
 
-            val request = YoutubeDLRequest(job.req.url).apply {
-                if (job.req.isPlaylist) {
+            var targetUrl = job.req.url
+            var batchFile: File? = null
+            if (job.req.mode == "audio" && job.req.preferYtmAudio) {
+                if (job.req.isPlaylist && !job.req.playlistUrls.isNullOrEmpty()) {
+                    job.stage = "Resolviendo pistas oficiales de YouTube Music..."
+                    notifySubscribers(job)
+                    val resolvedUrls = job.req.playlistUrls.map { (rawU, titleH) ->
+                        YtMusicResolver.resolveOfficialAudio(rawU, titleH)?.url ?: rawU
+                    }
+                    if (resolvedUrls.isNotEmpty()) {
+                        batchFile = File(job.jobDir, "ytm_batch.txt").apply {
+                            writeText(resolvedUrls.joinToString("\n"), Charsets.UTF_8)
+                        }
+                    }
+                } else if (!job.req.isPlaylist) {
+                    job.stage = "Buscando audio oficial de YouTube Music..."
+                    notifySubscribers(job)
+                    YtMusicResolver.resolveOfficialAudio(job.req.url, job.req.titleHint)?.let { res ->
+                        targetUrl = res.url
+                    }
+                }
+            }
+
+            val cookiesFile = File(app.filesDir, "cookies.txt")
+            val request = (if (batchFile != null) YoutubeDLRequest(emptyList()) else YoutubeDLRequest(targetUrl)).apply {
+                if (batchFile != null) {
+                    addOption("--no-playlist")
+                    addOption("--ignore-errors")
+                    addOption("--batch-file", batchFile.absolutePath)
+                    addOption("-o", "${job.jobDir.absolutePath}/%(autonumber)02d - %(title).90B.%(ext)s")
+                } else if (job.req.isPlaylist) {
                     addOption("--yes-playlist")
                     addOption("--ignore-errors")
-                    val itemsArg = job.req.playlistItems?.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "1-200"
+                    val itemsArg = job.req.playlistItems?.takeIf { it.isNotEmpty() }?.joinToString(",") ?: "1-1000"
                     addOption("--playlist-items", itemsArg)
                     addOption("-o", "${job.jobDir.absolutePath}/%(autonumber)02d - %(title).90B.%(ext)s")
                 } else {
                     addOption("--no-playlist")
                     addOption("--playlist-items", "1")
                     addOption("-o", "${job.jobDir.absolutePath}/%(title).100B.%(ext)s")
+                }
+                if (cookiesFile.isFile) {
+                    addOption("--cookies", cookiesFile.absolutePath)
                 }
                 addOption("--socket-timeout", "25")
                 addOption("--retries", "3")
@@ -383,6 +417,7 @@ class DownloadManagerEngine(private val app: DownloadApp) {
                 }
             }
 
+            batchFile?.delete()
             if (job.cancelled.get()) {
                 job.status = "cancelled"
                 job.stage = "Descarga cancelada"
@@ -468,6 +503,7 @@ class DownloadManagerEngine(private val app: DownloadApp) {
             )
         } catch (exc: Exception) {
             job.jobDir.deleteRecursively()
+            batchFile?.delete()
             if (job.cancelled.get()) {
                 job.status = "cancelled"
                 job.stage = "Descarga cancelada"

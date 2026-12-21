@@ -334,6 +334,41 @@ class DesktopBridge:
         finally:
             self._dialog_lock.release()
 
+    def select_cookies_file(self) -> str | None:
+        if self._window is None:
+            return None
+        if not self._dialog_lock.acquire(blocking=False):
+            return None
+        try:
+            current = str(Path.home())
+
+            def _open_dialog() -> Any:
+                assert self._window is not None
+                return self._window.create_file_dialog(
+                    webview.FileDialog.OPEN,
+                    directory=current,
+                    allow_multiple=False,
+                    file_types=(
+                        "Cookies Netscape (*.txt)",
+                        "Todos los archivos (*.*)",
+                    ),
+                )
+
+            if sys.platform == "win32":
+                selected = _invoke_winforms(
+                    getattr(self._window, "native", None), _open_dialog, wait=True
+                )
+            else:
+                selected = _open_dialog()
+
+            if isinstance(selected, str) and selected.strip():
+                return selected
+            if selected and len(selected) > 0:
+                return str(selected[0])
+            return None
+        finally:
+            self._dialog_lock.release()
+
     def read_clipboard_text(self) -> str:
         return _read_windows_clipboard_text()
 

@@ -6,7 +6,10 @@ use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 
-use crate::config::{hide_tokio_console_if_windows, resolve_binary};
+use crate::config::{
+    hide_tokio_console_if_windows, is_cookie_extraction_error, resolve_binary,
+    resolve_ytdlp_cookie_args,
+};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct AnalyzeRequest {
@@ -289,31 +292,51 @@ pub async fn extract_media_info(raw_url: &str, playlist_mode: &str) -> Result<Me
     let use_playlist = should_extract_playlist(&cleaned_url, playlist_mode);
     let can_toggle = url_has_video_and_list(&cleaned_url);
 
-    let mut cmd = tokio::process::Command::new(ytdlp);
-    cmd.args(["--dump-single-json", "--no-warnings", "--skip-download", "--socket-timeout", "25"]);
-    if let Some(deno) = resolve_binary("deno") {
-        cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
-    }
-    if let Some(ffmpeg) = resolve_binary("ffmpeg") {
-        if let Some(dir) = ffmpeg.parent() {
-            cmd.args(["--ffmpeg-location", &dir.to_string_lossy()]);
+    let run_extract = |include_cookies: bool| {
+        let mut cmd = tokio::process::Command::new(&ytdlp);
+        cmd.args(["--dump-single-json", "--no-warnings", "--skip-download", "--socket-timeout", "25"]);
+        if let Some(deno) = resolve_binary("deno") {
+            cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
         }
-    }
-    if use_playlist {
-        cmd.args(["--flat-playlist", "--playlist-items", "1-200", "--ignore-errors", "--no-abort-on-error"]);
-    } else {
-        cmd.arg("--no-playlist");
-    }
-    cmd.arg(&cleaned_url)
-        .env("PYTHONUTF8", "1")
-        .env("PYTHONIOENCODING", "utf-8:replace")
-        .stdin(std::process::Stdio::null());
-    hide_tokio_console_if_windows(&mut cmd);
+        if let Some(ffmpeg) = resolve_binary("ffmpeg") {
+            if let Some(dir) = ffmpeg.parent() {
+                cmd.args(["--ffmpeg-location", &dir.to_string_lossy()]);
+            }
+        }
+        if include_cookies {
+            let cookie_args = resolve_ytdlp_cookie_args();
+            if !cookie_args.is_empty() {
+                cmd.args(cookie_args);
+            }
+        }
+        if use_playlist {
+            cmd.args(["--flat-playlist", "--playlist-items", "1-1000", "--ignore-errors", "--no-abort-on-error"]);
+        } else {
+            cmd.arg("--no-playlist");
+        }
+        cmd.arg(&cleaned_url)
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8:replace")
+            .stdin(std::process::Stdio::null());
+        hide_tokio_console_if_windows(&mut cmd);
+        cmd
+    };
 
-    let output = cmd
+    let had_cookies = !resolve_ytdlp_cookie_args().is_empty();
+    let mut output = run_extract(had_cookies)
         .output()
         .await
         .map_err(|e| format!("Error ejecutando yt-dlp: {e}"))?;
+
+    if !output.status.success() && had_cookies {
+        let stderr_first = String::from_utf8_lossy(&output.stderr);
+        if is_cookie_extraction_error(&stderr_first) {
+            output = run_extract(false)
+                .output()
+                .await
+                .map_err(|e| format!("Error ejecutando yt-dlp: {e}"))?;
+        }
+    }
 
     let parsed_json: Option<Value> = serde_json::from_slice(&output.stdout).ok();
     let has_playlist_payload = parsed_json
@@ -622,7 +645,7 @@ pub fn move_to_unique_destination(src: &Path, dest_dir: &Path) -> Result<PathBuf
 }
 
 pub fn find_output_files(job_dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let ignored_exts: HashSet<&str> = ["part", "ytdl", "temp", "tmp", "jpg", "jpeg", "png", "webp", "json", "description", "vtt", "srt", "lrc"]
+    let ignored_exts: HashSet<&str> = ["part", "ytdl", "temp", "tmp", "jpg", "jpeg", "png", "webp", "json", "description", "vtt", "srt", "lrc", "txt"]
         .into_iter()
         .collect();
     let mut files: Vec<PathBuf> = fs::read_dir(job_dir)

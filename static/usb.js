@@ -59,6 +59,7 @@
     usbOptEmbedMeta: document.getElementById("usbOptEmbedMeta"),
     usbOptCarSafe: document.getElementById("usbOptCarSafe"),
     usbOptNumbering: document.getElementById("usbOptNumbering"),
+    usbOptYtmAudio: document.getElementById("usbOptYtmAudio"),
 
     usbMediaPreview: document.getElementById("usbMediaPreview"),
     usbMediaThumb: document.getElementById("usbMediaThumb"),
@@ -89,6 +90,8 @@
     usbBreadcrumbs: document.getElementById("usbBreadcrumbs"),
     usbSearchInput: document.getElementById("usbSearchInput"),
     usbNewFolderBtn: document.getElementById("usbNewFolderBtn"),
+    usbShuffleBtn: document.getElementById("usbShuffleBtn"),
+    usbConvertBtn: document.getElementById("usbConvertBtn"),
     usbOrganizeSelect: document.getElementById("usbOrganizeSelect"),
 
     usbPreviewBar: document.getElementById("usbPreviewBar"),
@@ -103,6 +106,7 @@
     usbSelectionBar: document.getElementById("usbSelectionBar"),
     usbSelectAllCheck: document.getElementById("usbSelectAllCheck"),
     usbSelectedCountLabel: document.getElementById("usbSelectedCountLabel"),
+    usbBatchConvertBtn: document.getElementById("usbBatchConvertBtn"),
     usbBatchTagBtn: document.getElementById("usbBatchTagBtn"),
     usbBatchMoveBtn: document.getElementById("usbBatchMoveBtn"),
     usbBatchDeleteBtn: document.getElementById("usbBatchDeleteBtn"),
@@ -121,6 +125,27 @@
     usbCopyLibCarSafe: document.getElementById("usbCopyLibCarSafe"),
     usbCopyLibRenumber: document.getElementById("usbCopyLibRenumber"),
     usbCopyLibSelectAllBtn: document.getElementById("usbCopyLibSelectAllBtn"),
+
+    audioConvertModal: document.getElementById("audioConvertModal"),
+    convModalTitle: document.getElementById("convModalTitle"),
+    convModalSub: document.getElementById("convModalSub"),
+    closeConvModalBtn: document.getElementById("closeConvModalBtn"),
+    convEligibleNote: document.getElementById("convEligibleNote"),
+    convFormatPills: document.getElementById("convFormatPills"),
+    convBitrateBlock: document.getElementById("convBitrateBlock"),
+    convBitratePills: document.getElementById("convBitratePills"),
+    convDeleteOriginals: document.getElementById("convDeleteOriginals"),
+    convCarSafeRow: document.getElementById("convCarSafeRow"),
+    convCarSafe: document.getElementById("convCarSafe"),
+    convIncludeSubfoldersRow: document.getElementById("convIncludeSubfoldersRow"),
+    convIncludeSubfolders: document.getElementById("convIncludeSubfolders"),
+    convInlineProgress: document.getElementById("convInlineProgress"),
+    convProgressTitle: document.getElementById("convProgressTitle"),
+    convProgressPercent: document.getElementById("convProgressPercent"),
+    convProgressFill: document.getElementById("convProgressFill"),
+    convProgressStage: document.getElementById("convProgressStage"),
+    convCancelBtn: document.getElementById("convCancelBtn"),
+    convStartBtn: document.getElementById("convStartBtn"),
     usbCopyLibList: document.getElementById("usbCopyLibList"),
     cancelUsbCopyLibBtn: document.getElementById("cancelUsbCopyLibBtn"),
     confirmUsbCopyLibBtn: document.getElementById("confirmUsbCopyLibBtn"),
@@ -726,6 +751,7 @@
     if (!active || !strategy) return;
 
     const labels = {
+      shuffle_derangement: "aleatorizar todas las canciones de esta carpeta usando el algoritmo Sattolo (ninguna canción conservará su posición anterior y se reescribirá el orden físico)",
       renumber: "numerar secuencialmente todas las canciones de esta carpeta (01 - , 02 - ...)",
       by_artist: "mover las canciones a subcarpetas por Artista según sus metadatos reales",
       by_artist_album: "mover las canciones a subcarpetas Artista / Álbum según sus metadatos reales",
@@ -738,6 +764,7 @@
 
     releasePreviewAudio();
     clearStatus();
+    if (els.usbShuffleBtn) els.usbShuffleBtn.disabled = true;
     try {
       const resp = await fetch("/api/usb/organize", {
         method: "POST",
@@ -751,11 +778,12 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.detail || "No se pudo organizar la carpeta.");
-      showStatus(`Carpeta organizada (${data.affected || 0} pistas actualizadas).`);
+      showStatus(data.message || `Carpeta organizada (${data.affected || 0} pistas actualizadas).`);
       await browseCurrentDirectory();
     } catch (err) {
       showStatus(err instanceof Error ? err.message : "Error organizando la USB.", true);
     } finally {
+      if (els.usbShuffleBtn) els.usbShuffleBtn.disabled = false;
       els.usbOrganizeSelect.value = "";
     }
   }
@@ -1024,6 +1052,7 @@
           usb_car_safe: Boolean(els.usbOptCarSafe.checked),
           usb_numbering: Boolean(els.usbOptNumbering.checked),
           usb_create_playlist_folder: Boolean(els.usbCreatePlFolder.checked),
+          prefer_ytmusic_audio: els.usbOptYtmAudio ? Boolean(els.usbOptYtmAudio.checked) : true,
         }),
       });
       const job = await resp.json().catch(() => ({}));
@@ -1220,7 +1249,268 @@
     renderEntriesList();
   });
 
+  const convState = {
+    scope: "usb",
+    root: null,
+    targetRel: "",
+    paths: null,
+    format: "mp3",
+    bitrate: 192,
+    activeJobId: null,
+    eventSource: null,
+    pollTimer: null,
+    onDone: null,
+  };
+
+  function cleanupConvStreams() {
+    if (convState.eventSource) {
+      convState.eventSource.close();
+      convState.eventSource = null;
+    }
+    if (convState.pollTimer) {
+      clearInterval(convState.pollTimer);
+      convState.pollTimer = null;
+    }
+  }
+
+  function updateConvPillsUI() {
+    if (els.convFormatPills) {
+      els.convFormatPills.querySelectorAll("[data-conv-fmt]").forEach((btn) => {
+        btn.classList.toggle("is-selected", btn.getAttribute("data-conv-fmt") === convState.format);
+      });
+    }
+    if (els.convBitratePills) {
+      els.convBitratePills.querySelectorAll("[data-conv-br]").forEach((btn) => {
+        btn.classList.toggle("is-selected", Number(btn.getAttribute("data-conv-br")) === convState.bitrate);
+      });
+    }
+    if (els.convBitrateBlock) {
+      els.convBitrateBlock.hidden = convState.format === "flac" || convState.format === "wav";
+    }
+    if (els.convStartBtn) {
+      els.convStartBtn.textContent = `Convertir a ${convState.format.toUpperCase()}`;
+    }
+  }
+
+  function openAudioConvertModal({
+    scope = "usb",
+    root = null,
+    targetRel = "",
+    paths = null,
+    label = "",
+    onDone = null,
+  } = {}) {
+    if (!els.audioConvertModal) return;
+    cleanupConvStreams();
+    convState.scope = scope;
+    convState.root = root;
+    convState.targetRel = targetRel || "";
+    convState.paths = Array.isArray(paths) && paths.length ? paths.slice() : null;
+    convState.activeJobId = null;
+    convState.onDone = typeof onDone === "function" ? onDone : null;
+    convState.format = "mp3";
+    convState.bitrate = 192;
+
+    if (els.convModalTitle) {
+      els.convModalTitle.textContent = scope === "usb" ? "Convertir formato en USB" : "Convertir formato en Biblioteca";
+    }
+    if (els.convModalSub) {
+      els.convModalSub.textContent = label || (scope === "usb"
+        ? "Convierte pistas de esta USB sin volver a descargarlas, conservando tags y carátulas"
+        : "Convierte pistas locales conservando metadatos y carátulas");
+    }
+    if (els.convEligibleNote) {
+      els.convEligibleNote.textContent = convState.paths
+        ? `Se convertirán ${convState.paths.length} pista(s) seleccionada(s) que no estén ya en el formato elegido.`
+        : "Se convertirán todas las pistas de esta carpeta que no estén ya en el formato elegido.";
+    }
+    if (els.convIncludeSubfoldersRow) {
+      els.convIncludeSubfoldersRow.hidden = !(scope === "usb" && !convState.paths);
+    }
+    if (els.convIncludeSubfolders) els.convIncludeSubfolders.checked = false;
+    if (els.convCarSafeRow) els.convCarSafeRow.hidden = scope !== "usb";
+    if (els.convCarSafe) els.convCarSafe.checked = Boolean(els.usbOptCarSafe && els.usbOptCarSafe.checked);
+    if (els.convDeleteOriginals) els.convDeleteOriginals.checked = true;
+    if (els.convInlineProgress) els.convInlineProgress.hidden = true;
+    if (els.convStartBtn) els.convStartBtn.disabled = false;
+    updateConvPillsUI();
+    els.audioConvertModal.hidden = false;
+  }
+
+  function closeAudioConvertModal() {
+    cleanupConvStreams();
+    if (els.audioConvertModal) els.audioConvertModal.hidden = true;
+  }
+
+  function renderInlineConvJob(job) {
+    if (!job || job.job_id !== convState.activeJobId) return;
+    const pct = Math.max(0, Math.min(100, Number(job.percent || 0)));
+    if (els.convInlineProgress) els.convInlineProgress.hidden = false;
+    if (els.convProgressTitle) els.convProgressTitle.textContent = job.title || "Convirtiendo audio...";
+    if (els.convProgressPercent) els.convProgressPercent.textContent = `${pct.toFixed(0)}%`;
+    if (els.convProgressFill) els.convProgressFill.style.width = `${pct}%`;
+    if (els.convProgressStage) els.convProgressStage.textContent = job.stage || "Procesando...";
+
+    if (job.status === "completed" || job.status === "error" || job.status === "cancelled") {
+      cleanupConvStreams();
+      if (els.convStartBtn) els.convStartBtn.disabled = false;
+      if (job.status === "completed") {
+        if (convState.onDone) convState.onDone(job);
+        if (window.ExclaimPlayer && typeof window.ExclaimPlayer.refreshLibrary === "function") {
+          window.ExclaimPlayer.refreshLibrary();
+        }
+        setTimeout(() => closeAudioConvertModal(), 1400);
+      } else if (job.status === "error" && els.convProgressStage) {
+        els.convProgressStage.textContent = job.error || "Error convirtiendo audio.";
+      }
+    }
+  }
+
+  function subscribeInlineConvJob(jobId) {
+    if (typeof EventSource !== "undefined") {
+      const es = new EventSource(`/api/downloads/${jobId}/events`);
+      convState.eventSource = es;
+      es.onmessage = (ev) => {
+        try {
+          renderInlineConvJob(JSON.parse(ev.data));
+        } catch {}
+      };
+      es.onerror = () => {
+        es.close();
+        convState.eventSource = null;
+        if (!convState.pollTimer) {
+          convState.pollTimer = setInterval(async () => {
+            try {
+              const r = await fetch(`/api/downloads/${jobId}`);
+              if (r.ok) renderInlineConvJob(await r.json());
+            } catch {}
+          }, 900);
+        }
+      };
+    } else {
+      convState.pollTimer = setInterval(async () => {
+        try {
+          const r = await fetch(`/api/downloads/${jobId}`);
+          if (r.ok) renderInlineConvJob(await r.json());
+        } catch {}
+      }, 900);
+    }
+  }
+
+  async function startAudioConversion() {
+    if (els.convStartBtn) els.convStartBtn.disabled = true;
+    const isUsb = convState.scope === "usb";
+    const endpoint = isUsb ? "/api/usb/convert" : "/api/library/convert";
+    const payload = {
+      scope: convState.scope,
+      root: convState.root,
+      target_rel: convState.targetRel,
+      paths: convState.paths,
+      target_format: convState.format,
+      bitrate: convState.bitrate,
+      delete_originals: Boolean(els.convDeleteOriginals && els.convDeleteOriginals.checked),
+      car_safe: Boolean(els.convCarSafe && els.convCarSafe.checked),
+      include_subfolders: Boolean(els.convIncludeSubfolders && els.convIncludeSubfolders.checked),
+    };
+
+    try {
+      releasePreviewAudio();
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const job = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(job.detail || "No se pudo iniciar la conversión.");
+
+      if (isUsb) {
+        closeAudioConvertModal();
+        clearStatus();
+        cleanupBurnStreams();
+        usbState.activeJobId = job.job_id;
+        els.usbProgressCard.hidden = false;
+        renderBurnJob(job);
+        if (job.status !== "completed") {
+          subscribeBurnJob(job.job_id);
+        }
+      } else {
+        convState.activeJobId = job.job_id;
+        renderInlineConvJob(job);
+        if (job.status !== "completed") {
+          subscribeInlineConvJob(job.job_id);
+        }
+      }
+    } catch (err) {
+      if (els.convStartBtn) els.convStartBtn.disabled = false;
+      const msg = err instanceof Error ? err.message : "Error iniciando conversión.";
+      if (isUsb) {
+        closeAudioConvertModal();
+        showStatus(msg, true);
+      } else if (els.convEligibleNote) {
+        els.convEligibleNote.textContent = msg;
+      }
+    }
+  }
+
   els.usbNewFolderBtn.addEventListener("click", createNewFolder);
+  if (els.usbShuffleBtn) {
+    els.usbShuffleBtn.addEventListener("click", () => runOrganizeStrategy("shuffle_derangement"));
+  }
+  if (els.usbConvertBtn) {
+    els.usbConvertBtn.addEventListener("click", () => {
+      const active = getActiveDrive();
+      if (!active) return;
+      openAudioConvertModal({
+        scope: "usb",
+        root: active.root_path,
+        targetRel: usbState.currentRel,
+        label: `Carpeta: ${usbState.currentRel || active.display_name}`,
+      });
+    });
+  }
+  if (els.usbBatchConvertBtn) {
+    els.usbBatchConvertBtn.addEventListener("click", () => {
+      const active = getActiveDrive();
+      const files = (usbState.browseData && usbState.browseData.files) || [];
+      const selectedAudio = files
+        .filter((f) => usbState.selectedPaths.has(f.path) && f.kind === "audio")
+        .map((f) => f.path);
+      if (!active || !selectedAudio.length) {
+        showStatus("Selecciona al menos una pista de audio para convertir.", true);
+        return;
+      }
+      openAudioConvertModal({
+        scope: "usb",
+        root: active.root_path,
+        paths: selectedAudio,
+        label: `${selectedAudio.length} pista(s) seleccionada(s) en ${active.display_name}`,
+      });
+    });
+  }
+  if (els.convFormatPills) {
+    els.convFormatPills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-conv-fmt]");
+      if (!btn) return;
+      convState.format = btn.getAttribute("data-conv-fmt") || "mp3";
+      updateConvPillsUI();
+    });
+  }
+  if (els.convBitratePills) {
+    els.convBitratePills.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-conv-br]");
+      if (!btn) return;
+      convState.bitrate = Number(btn.getAttribute("data-conv-br")) || 192;
+      updateConvPillsUI();
+    });
+  }
+  if (els.closeConvModalBtn) els.closeConvModalBtn.addEventListener("click", closeAudioConvertModal);
+  if (els.convCancelBtn) els.convCancelBtn.addEventListener("click", closeAudioConvertModal);
+  if (els.convStartBtn) els.convStartBtn.addEventListener("click", startAudioConversion);
+  if (els.audioConvertModal) {
+    els.audioConvertModal.addEventListener("click", (e) => {
+      if (e.target === els.audioConvertModal) closeAudioConvertModal();
+    });
+  }
   els.usbOrganizeSelect.addEventListener("change", () => {
     const strategy = els.usbOrganizeSelect.value;
     if (strategy) runOrganizeStrategy(strategy);
@@ -1308,6 +1598,7 @@
       refreshDrives();
     },
     refreshDrives,
+    openAudioConvertModal,
   };
 
   if (els.sidebarUsbBtn && !els.sidebarUsbBtn.hidden) {

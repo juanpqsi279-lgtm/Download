@@ -18,10 +18,12 @@ use tokio_stream::wrappers::ReceiverStream;
 use tower_http::services::ServeDir;
 
 use crate::config::{
-    get_download_dir, get_runtime_status, open_path_in_os, reveal_in_file_manager, save_settings,
-    static_dir, APP_NAME, APP_VERSION,
+    cookies_status_summary, get_download_dir, get_runtime_status, hide_tokio_console_if_windows,
+    is_cookie_extraction_error, managed_cookies_file, normalize_cookie_browser, open_path_in_os,
+    resolve_binary, resolve_ytdlp_cookie_args, reveal_in_file_manager, save_settings, static_dir,
+    SettingsPatch, APP_NAME, APP_VERSION,
 };
-use crate::jobs::{DownloadRequest, JobManager};
+use crate::jobs::{ConvertAudioRequest, DownloadRequest, JobManager};
 use crate::library::{
     add_scan_folder, build_media_item, create_playlist, delete_playlist, extract_library_cover,
     get_track_lyrics, get_video_subtitles, guess_media_mime, is_allowed_media_path,
@@ -57,6 +59,7 @@ const TAURI_PYWEBVIEW_SHIM: &str = r#"<script>
       api: {
         select_download_folder: function() { return inv('select_download_folder'); },
         select_media_files: function() { return inv('select_media_files'); },
+        select_cookies_file: function() { return inv('select_cookies_file'); },
         open_external_url: function(url) { return inv('open_external_url', { url: url }); },
         set_window_theme: function(theme) { return inv('set_window_theme', { theme: theme }); },
         restart_app: function() { return inv('restart_app'); }
@@ -73,6 +76,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health_handler))
         .route("/api/app-info", get(app_info_handler))
         .route("/api/settings", post(settings_handler))
+        .route("/api/settings/cookies/upload", post(cookies_upload_handler))
+        .route("/api/settings/cookies/clear", post(cookies_clear_handler))
+        .route("/api/settings/cookies/test", post(cookies_test_handler))
         .route("/api/updates/check", get(check_updates_handler))
         .route("/api/updates/engine", post(update_engine_handler))
         .route("/api/updates/app", post(install_app_update_handler))
@@ -104,6 +110,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/usb/delete", post(usb_delete_handler))
         .route("/api/usb/move", post(usb_move_handler))
         .route("/api/usb/organize", post(usb_organize_handler))
+        .route("/api/usb/convert", post(usb_convert_handler))
+        .route("/api/library/convert", post(library_convert_handler))
         .route("/api/usb/copy-from-library", post(usb_copy_library_handler))
         .route("/api/usb/metadata/apply", post(usb_metadata_apply_handler))
         .route("/api/usb/cover", get(usb_cover_handler))
@@ -159,6 +167,9 @@ async fn app_info_handler() -> Json<Value> {
 struct SettingsPayload {
     download_dir: Option<String>,
     theme: Option<String>,
+    cookies_browser: Option<String>,
+    cookies_file: Option<String>,
+    prefer_ytmusic_audio: Option<bool>,
 }
 
 async fn settings_handler(Json(req): Json<SettingsPayload>) -> Response {
@@ -171,10 +182,253 @@ async fn settings_handler(Json(req): Json<SettingsPayload>) -> Response {
             return err_response(format!("No se pudo usar esa carpeta: {e}"));
         }
     }
-    let updated = save_settings(req.download_dir, req.theme);
+    let normalized_browser = if let Some(br) = &req.cookies_browser {
+        match normalize_cookie_browser(br) {
+            Ok(clean) => Some(clean),
+            Err(e) => return err_response(e),
+        }
+    } else {
+        None
+    };
+    if let Some(cf) = &req.cookies_file {
+        let trimmed = cf.trim();
+        if !trimmed.is_empty() && !Path::new(trimmed).is_file() {
+            return err_response("El archivo cookies.txt indicado no existe.".into());
+        }
+    }
+    let updated = save_settings(SettingsPatch {
+        download_dir: req.download_dir,
+        theme: req.theme,
+        cookies_browser: normalized_browser,
+        cookies_file: req.cookies_file,
+        prefer_ytmusic_audio: req.prefer_ytmusic_audio,
+    });
+    let cs = cookies_status_summary();
     Json(json!({
         "settings": updated,
         "download_dir": get_download_dir().to_string_lossy(),
+        "cookies_status": cs,
+    }))
+    .into_response()
+}
+
+async fn cookies_upload_handler(headers: HeaderMap, body: Bytes) -> Response {
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let text_content = if content_type.contains("multipart/form-data") {
+        let req = axum::http::Request::builder()
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(body))
+            .ok();
+        let Some(req) = req else {
+            return err_response("Solicitud multipart inválida.".into());
+        };
+        let Ok(mut mp) = <Multipart as axum::extract::FromRequest<()>>::from_request(req, &()).await else {
+            return err_response("No se pudo leer el archivo cookies.txt subido.".into());
+        };
+        let mut captured: Option<String> = None;
+        while let Ok(Some(field)) = mp.next_field().await {
+            if let Ok(bytes) = field.bytes().await {
+                if !bytes.is_empty() {
+                    captured = Some(String::from_utf8_lossy(&bytes).into_owned());
+                    break;
+                }
+            }
+        }
+        match captured {
+            Some(s) => s,
+            None => return err_response("No se recibió ningún archivo cookies.txt.".into()),
+        }
+    } else {
+        let Ok(val) = serde_json::from_slice::<Value>(&body) else {
+            return err_response("Formato inválido al subir cookies.txt.".into());
+        };
+        val.get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+
+    if text_content.trim().is_empty() {
+        return err_response("El archivo cookies.txt está vacío.".into());
+    }
+    let dest = managed_cookies_file();
+    if let Some(parent) = dest.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            return err_response(format!("No se pudo preparar carpeta de datos: {e}"));
+        }
+    }
+    if let Err(e) = fs::write(&dest, text_content.as_bytes()) {
+        return err_response(format!("No se pudo guardar cookies.txt: {e}"));
+    }
+    let dest_str = dest.to_string_lossy().to_string();
+    let updated = save_settings(SettingsPatch {
+        cookies_file: Some(dest_str.clone()),
+        ..Default::default()
+    });
+    Json(json!({
+        "ok": true,
+        "path": dest_str,
+        "settings": updated,
+        "cookies_status": cookies_status_summary(),
+        "message": "Archivo cookies.txt guardado correctamente.",
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize, Default)]
+struct CookiesClearReq {
+    #[serde(default)]
+    clear_browser: bool,
+}
+
+async fn cookies_clear_handler(body: Bytes) -> Response {
+    let req: CookiesClearReq = serde_json::from_slice(&body).unwrap_or_default();
+    let managed = managed_cookies_file();
+    if managed.is_file() {
+        let _ = fs::remove_file(&managed);
+    }
+    let patch = SettingsPatch {
+        cookies_file: Some(String::new()),
+        cookies_browser: if req.clear_browser {
+            Some(String::new())
+        } else {
+            None
+        },
+        ..Default::default()
+    };
+    let updated = save_settings(patch);
+    Json(json!({
+        "ok": true,
+        "settings": updated,
+        "cookies_status": cookies_status_summary(),
+        "message": "Cookies eliminadas correctamente.",
+    }))
+    .into_response()
+}
+
+async fn cookies_test_handler() -> Response {
+    let cookie_args = resolve_ytdlp_cookie_args();
+    if cookie_args.is_empty() {
+        return Json(json!({
+            "ok": false,
+            "premium_detected": false,
+            "max_audio_abr": 0,
+            "source": "none",
+            "message": "No hay navegador ni archivo cookies.txt configurado.",
+        }))
+        .into_response();
+    }
+    let Some(ytdlp) = resolve_binary("yt-dlp") else {
+        return err_response("yt-dlp no está disponible para probar cookies.".into());
+    };
+    let source = if cookie_args[0] == "--cookies" {
+        "file"
+    } else {
+        "browser"
+    };
+
+    let mut cmd = tokio::process::Command::new(ytdlp);
+    cmd.args([
+        "--dump-single-json",
+        "--no-warnings",
+        "--skip-download",
+        "--socket-timeout",
+        "15",
+    ]);
+    cmd.args(&cookie_args);
+    if let Some(deno) = resolve_binary("deno") {
+        cmd.args(["--js-runtimes", &format!("deno:{}", deno.to_string_lossy())]);
+    }
+    cmd.arg("https://music.youtube.com/watch?v=FXovf5dsRTw")
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8:replace")
+        .stdin(std::process::Stdio::null());
+    hide_tokio_console_if_windows(&mut cmd);
+
+    let output = match cmd.output().await {
+        Ok(o) => o,
+        Err(e) => {
+            return Json(json!({
+                "ok": false,
+                "premium_detected": false,
+                "max_audio_abr": 0,
+                "source": source,
+                "message": format!("No se pudo ejecutar yt-dlp: {e}"),
+            }))
+            .into_response();
+        }
+    };
+
+    if !output.status.success() {
+        let stderr_str = String::from_utf8_lossy(&output.stderr);
+        let msg = if is_cookie_extraction_error(&stderr_str) {
+            "No se pudieron leer las cookies del navegador (puede estar abierto o cifrado con DPAPI/Keyring). Recomendación: usa Firefox o exporta cookies.txt con una extensión Netscape.".to_string()
+        } else {
+            stderr_str
+                .lines()
+                .map(str::trim)
+                .rfind(|l| l.contains("ERROR:"))
+                .or_else(|| stderr_str.lines().map(str::trim).rfind(|l| !l.is_empty()))
+                .unwrap_or("No se pudo verificar la sesión con YouTube Music.")
+                .to_string()
+        };
+        return Json(json!({
+            "ok": false,
+            "premium_detected": false,
+            "max_audio_abr": 0,
+            "source": source,
+            "message": msg,
+        }))
+        .into_response();
+    }
+
+    let Ok(info) = serde_json::from_slice::<Value>(&output.stdout) else {
+        return Json(json!({
+            "ok": false,
+            "premium_detected": false,
+            "max_audio_abr": 0,
+            "source": source,
+            "message": "Respuesta inválida al consultar formatos de YouTube Music.",
+        }))
+        .into_response();
+    };
+
+    let mut has_141 = false;
+    let mut max_abr: u32 = 0;
+    if let Some(formats) = info.get("formats").and_then(Value::as_array) {
+        for f in formats {
+            let fid = f.get("format_id").and_then(Value::as_str).unwrap_or("");
+            let vcodec = f.get("vcodec").and_then(Value::as_str).unwrap_or("none");
+            let acodec = f.get("acodec").and_then(Value::as_str).unwrap_or("none");
+            if fid == "141" {
+                has_141 = true;
+            }
+            if vcodec == "none" && acodec != "none" {
+                let abr = f.get("abr").and_then(Value::as_f64).unwrap_or(0.0).round() as u32;
+                if abr > max_abr {
+                    max_abr = abr;
+                }
+            }
+        }
+    }
+    let premium = has_141 || max_abr >= 200;
+    let message = if premium {
+        format!("¡Sesión Premium activa! Audio máximo detectado: {max_abr} kbps (incluye AAC 256k / itag 141).")
+    } else {
+        format!("Cookies leídas correctamente, pero no se detectó stream Premium 256k (audio máximo actual: ~{max_abr} kbps).")
+    };
+
+    Json(json!({
+        "ok": true,
+        "premium_detected": premium,
+        "max_audio_abr": max_abr,
+        "source": source,
+        "message": message,
     }))
     .into_response()
 }
@@ -885,6 +1139,28 @@ async fn usb_organize_handler(Json(req): Json<UsbOrganizeReq>) -> Response {
     .and_then(|r| r);
     match res {
         Ok(v) => Json(v).into_response(),
+        Err(e) => err_response(e),
+    }
+}
+
+async fn usb_convert_handler(
+    State(state): State<AppState>,
+    Json(mut req): Json<ConvertAudioRequest>,
+) -> Response {
+    req.scope = "usb".into();
+    match state.jobs.create_convert_job(req) {
+        Ok(job) => Json(job).into_response(),
+        Err(e) => err_response(e),
+    }
+}
+
+async fn library_convert_handler(
+    State(state): State<AppState>,
+    Json(mut req): Json<ConvertAudioRequest>,
+) -> Response {
+    req.scope = "library".into();
+    match state.jobs.create_convert_job(req) {
+        Ok(job) => Json(job).into_response(),
         Err(e) => err_response(e),
     }
 }

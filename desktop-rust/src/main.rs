@@ -8,6 +8,7 @@ mod media;
 mod metadata;
 mod server;
 mod usb;
+mod ytmusic;
 
 use std::env;
 use tauri::{Theme, WebviewUrl, WebviewWindowBuilder};
@@ -36,6 +37,18 @@ async fn select_media_files(app: tauri::AppHandle) -> Vec<String> {
         .filter_map(|p| p.into_path().ok())
         .map(|p| p.to_string_lossy().to_string())
         .collect()
+}
+
+#[tauri::command]
+async fn select_cookies_file(app: tauri::AppHandle) -> Option<String> {
+    let picked = app
+        .dialog()
+        .file()
+        .add_filter("Cookies Netscape", &["txt"])
+        .blocking_pick_file();
+    picked
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -136,6 +149,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             select_download_folder,
             select_media_files,
+            select_cookies_file,
             open_external_url,
             set_window_theme,
             restart_app,
@@ -464,5 +478,249 @@ mod tests {
                 .and_then(|v| v.as_str()),
             Some("Download-v2.0.0-linux-x86_64.AppImage")
         );
+    }
+
+    #[test]
+    fn test_ytmusic_video_id_and_candidate_scoring() {
+        use crate::ytmusic::{
+            extract_youtube_video_id, normalize_match_text, parse_clock_duration,
+            score_ytm_candidate,
+        };
+
+        assert_eq!(
+            extract_youtube_video_id("https://music.youtube.com/watch?v=kJQP7kiw5Fk&list=PL123"),
+            Some("kJQP7kiw5Fk".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://youtu.be/fJ9rUzIMcZQ?t=10"),
+            Some("fJ9rUzIMcZQ".to_string())
+        );
+        assert_eq!(
+            extract_youtube_video_id("https://www.youtube.com/shorts/FXovf5dsRTw"),
+            Some("FXovf5dsRTw".to_string())
+        );
+        assert_eq!(extract_youtube_video_id("https://vimeo.com/123456"), None);
+        assert_eq!(parse_clock_duration("3:48"), Some(228));
+        assert_eq!(parse_clock_duration("1:02:03"), Some(3723));
+        assert_eq!(
+            normalize_match_text("Canción (Official Music Video) [HD]"),
+            "cancion"
+        );
+        assert!(score_ytm_candidate(
+            "Despacito (Official Video)",
+            "Luis Fonsi & Daddy Yankee",
+            Some(281),
+            "Despacito",
+            "Luis Fonsi & Daddy Yankee",
+            Some(228),
+        )
+        .is_some());
+        assert!(score_ytm_candidate(
+            "Despacito",
+            "Luis Fonsi",
+            Some(228),
+            "Despacito (Karaoke Version)",
+            "Luis Fonsi",
+            Some(228),
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn test_cookie_settings_and_error_detection() {
+        use crate::config::{
+            is_cookie_extraction_error, normalize_cookie_browser, save_settings, SettingsPatch,
+        };
+
+        assert_eq!(normalize_cookie_browser(" Firefox ").unwrap(), "firefox");
+        assert_eq!(normalize_cookie_browser("").unwrap(), "");
+        assert!(normalize_cookie_browser("invalid_browser").is_err());
+        assert!(is_cookie_extraction_error("ERROR: Could not copy Chrome cookie database."));
+        assert!(is_cookie_extraction_error("Failed to decrypt with DPAPI"));
+        assert!(!is_cookie_extraction_error("ERROR: Video unavailable"));
+
+        let td = tempfile::tempdir().unwrap();
+        std::env::set_var("EXCLAIM_DATA_DIR", td.path());
+        let saved = save_settings(SettingsPatch {
+            cookies_browser: Some("firefox".into()),
+            prefer_ytmusic_audio: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(saved.cookies_browser.as_deref(), Some("firefox"));
+        assert_eq!(saved.prefer_ytmusic_audio, Some(false));
+        std::env::remove_var("EXCLAIM_DATA_DIR");
+    }
+
+    #[test]
+    fn test_usb_sattolo_derangement_moves_every_track() {
+        use crate::usb::{
+            organize_usb_folder_in, sattolo_derangement_indices, strip_track_number_prefix,
+            UsbDriveInfo,
+        };
+        use std::collections::HashSet;
+
+        for n in [2usize, 3, 5, 25, 100] {
+            for _ in 0..50 {
+                let perm = sattolo_derangement_indices(n);
+                assert_eq!(perm.len(), n);
+                let unique: HashSet<usize> = perm.iter().copied().collect();
+                assert_eq!(unique.len(), n);
+                for (pos, &orig) in perm.iter().enumerate() {
+                    assert_ne!(pos, orig, "Fixed point detected at {pos} for n={n}");
+                }
+            }
+        }
+
+        let td = tempfile::tempdir().unwrap();
+        let names = [
+            "01 - Alpha.mp3",
+            "02 - Beta.mp3",
+            "03 - Gamma.mp3",
+            "04 - Delta.mp3",
+            "05 - Epsilon.mp3",
+            "06 - Zeta.mp3",
+        ];
+        for name in &names {
+            std::fs::write(td.path().join(name), b"AUDIO").unwrap();
+        }
+        let fake_drive = UsbDriveInfo {
+            id: "test".into(),
+            root_path: td.path().to_string_lossy().to_string(),
+            label: "USB".into(),
+            display_name: "USB".into(),
+            filesystem: "FAT32".into(),
+            total_bytes: 1_000_000_000,
+            free_bytes: 900_000_000,
+            used_bytes: 100_000_000,
+            used_percent: 10.0,
+            writable: true,
+            device: "TEST".into(),
+        };
+        let root_str = fake_drive.root_path.clone();
+        let res = organize_usb_folder_in(
+            &root_str,
+            "",
+            "shuffle_derangement",
+            true,
+            &[fake_drive],
+        )
+        .unwrap();
+        assert_eq!(res.get("affected").and_then(|v| v.as_u64()), Some(6));
+        assert_eq!(res.get("fixed_points").and_then(|v| v.as_u64()), Some(0));
+
+        let mut after: Vec<String> = std::fs::read_dir(td.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.to_ascii_lowercase().ends_with(".mp3"))
+            .collect();
+        after.sort();
+        assert_eq!(after.len(), names.len());
+
+        for (idx, (orig, cur)) in names.iter().zip(after.iter()).enumerate() {
+            let orig_stem = strip_track_number_prefix(orig.trim_end_matches(".mp3"));
+            let cur_stem = strip_track_number_prefix(cur.trim_end_matches(".mp3"));
+            assert_ne!(orig_stem, cur_stem, "Track stayed at slot {idx}: {cur}");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_batch_audio_convert_m4a_to_mp3_preserves_tags_and_replaces() {
+        use crate::config::resolve_binary;
+        use crate::jobs::{ConvertAudioRequest, JobManager};
+        use crate::metadata::{apply_audio_metadata_sync, probe_media_tags, MetadataUpdate};
+        use crate::usb::{natural_track_sort_key, UsbDriveInfo};
+
+        assert!(natural_track_sort_key(std::path::Path::new("2 - B.mp3")) < natural_track_sort_key(std::path::Path::new("10 - J.mp3")));
+
+        let Some(ffmpeg) = resolve_binary("ffmpeg") else {
+            return;
+        };
+
+        let td = tempfile::tempdir().unwrap();
+        let src = td.path().join("01 - Demo Song.m4a");
+        let status = std::process::Command::new(&ffmpeg)
+            .args([
+                "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=1",
+                "-c:a", "aac", "-b:a", "128k",
+            ])
+            .arg(&src)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        // 1x1 PNG cover
+        let png_bytes: Vec<u8> = vec![
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D,
+            0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+            0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE, 0x00, 0x00, 0x00,
+            0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+            0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+            0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        apply_audio_metadata_sync(
+            &src,
+            MetadataUpdate {
+                title: Some("Convert Title".into()),
+                artist: Some("Convert Artist".into()),
+                album: Some("Convert Album".into()),
+                cover_bytes: Some((png_bytes, "image/png".into())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let fake_drive = UsbDriveInfo {
+            id: "conv_test".into(),
+            root_path: td.path().to_string_lossy().to_string(),
+            label: "USB".into(),
+            display_name: "USB".into(),
+            filesystem: "FAT32".into(),
+            total_bytes: 1_000_000_000,
+            free_bytes: 900_000_000,
+            used_bytes: 100_000_000,
+            used_percent: 10.0,
+            writable: true,
+            device: "TEST".into(),
+        };
+
+        let mgr = JobManager::new();
+        let job = mgr
+            .create_convert_job_with_drives(
+                ConvertAudioRequest {
+                    scope: "usb".into(),
+                    root: Some(fake_drive.root_path.clone()),
+                    target_rel: Some("".into()),
+                    paths: None,
+                    target_format: "mp3".into(),
+                    bitrate: 192,
+                    delete_originals: true,
+                    car_safe: true,
+                    include_subfolders: false,
+                },
+                &[fake_drive],
+            )
+            .unwrap();
+
+        let mut final_snap = job;
+        for _ in 0..80 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            if let Some(s) = mgr.get_job(&final_snap.job_id) {
+                final_snap = s;
+                if matches!(final_snap.status.as_str(), "completed" | "error" | "cancelled") {
+                    break;
+                }
+            }
+        }
+        assert_eq!(final_snap.status, "completed", "Conversion failed: {:?}", final_snap.error);
+        assert!(!src.exists(), "Original .m4a should be replaced when delete_originals=true");
+
+        let mp3 = td.path().join("01 - Demo Song.mp3");
+        assert!(mp3.is_file(), "Converted .mp3 missing");
+        let tags = probe_media_tags(&mp3);
+        assert_eq!(tags.title.as_deref(), Some("Convert Title"));
+        assert_eq!(tags.artist.as_deref(), Some("Convert Artist"));
+        assert_eq!(tags.album.as_deref(), Some("Convert Album"));
+        assert!(tags.has_cover, "Embedded cover lost during conversion");
     }
 }

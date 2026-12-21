@@ -150,6 +150,16 @@ final class LocalHTTPServer {
         if method == "GET" && path == "/api/app-info" {
             let defaults = UserDefaults.standard
             let theme = defaults.string(forKey: "exclaim_theme") ?? "dark"
+            let preferYtm = defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true
+            let cookiesURL = DownloadManagerEngine.managedCookiesURL()
+            let hasCookies = FileManager.default.fileExists(atPath: cookiesURL.path)
+            let cookiesStatus: [String: Any] = [
+                "active": hasCookies,
+                "source": hasCookies ? "file" : "none",
+                "detail": hasCookies ? cookiesURL.lastPathComponent : NSNull(),
+                "cookies_file": hasCookies ? cookiesURL.lastPathComponent : "",
+                "cookies_browser": "",
+            ]
             let payload: [String: Any] = [
                 "name": "!Download",
                 "developer": "Juan Corporation",
@@ -163,7 +173,11 @@ final class LocalHTTPServer {
                 "settings": [
                     "theme": theme,
                     "download_dir": "Archivos/!Download",
+                    "prefer_ytmusic_audio": preferYtm,
+                    "cookies_file": hasCookies ? cookiesURL.lastPathComponent : "",
+                    "cookies_browser": "",
                 ],
+                "cookies_status": cookiesStatus,
                 "tools": AppUpdater.runtimeToolsJson(),
             ]
             sendJson(conn, status: 200, dict: payload)
@@ -172,14 +186,147 @@ final class LocalHTTPServer {
 
         if method == "POST" && path == "/api/settings" {
             let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let defaults = UserDefaults.standard
             if let theme = req["theme"] as? String, ["dark", "light", "amoled", "system"].contains(theme) {
-                UserDefaults.standard.set(theme, forKey: "exclaim_theme")
+                defaults.set(theme, forKey: "exclaim_theme")
             }
-            let current = UserDefaults.standard.string(forKey: "exclaim_theme") ?? "dark"
+            if let prefer = req["prefer_ytmusic_audio"] as? Bool {
+                defaults.set(prefer, forKey: "exclaim_prefer_ytm")
+            }
+            let current = defaults.string(forKey: "exclaim_theme") ?? "dark"
+            let preferYtm = defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true
+            let cookiesURL = DownloadManagerEngine.managedCookiesURL()
+            let hasCookies = FileManager.default.fileExists(atPath: cookiesURL.path)
             sendJson(conn, status: 200, dict: [
-                "settings": ["theme": current, "download_dir": "Archivos/!Download"],
+                "settings": [
+                    "theme": current,
+                    "download_dir": "Archivos/!Download",
+                    "prefer_ytmusic_audio": preferYtm,
+                    "cookies_file": hasCookies ? cookiesURL.lastPathComponent : "",
+                ],
+                "cookies_status": [
+                    "active": hasCookies,
+                    "source": hasCookies ? "file" : "none",
+                    "detail": hasCookies ? cookiesURL.lastPathComponent : NSNull(),
+                ],
                 "download_dir": "Archivos/!Download",
             ])
+            return
+        }
+
+        if method == "POST" && path == "/api/settings/cookies/upload" {
+            let req = (try? JSONSerialization.jsonObject(with: body) as? [String: Any]) ?? [:]
+            let content = (req["content"] as? String) ?? ""
+            guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                sendJson(conn, status: 400, dict: ["detail": "El archivo cookies.txt está vacío."])
+                return
+            }
+            let cookiesURL = DownloadManagerEngine.managedCookiesURL()
+            do {
+                try content.write(to: cookiesURL, atomically: true, encoding: .utf8)
+            } catch {
+                sendJson(conn, status: 500, dict: ["detail": "No se pudo guardar cookies.txt."])
+                return
+            }
+            let defaults = UserDefaults.standard
+            sendJson(conn, status: 200, dict: [
+                "ok": true,
+                "cookies_status": [
+                    "active": true,
+                    "source": "file",
+                    "detail": cookiesURL.lastPathComponent,
+                ],
+                "settings": [
+                    "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
+                    "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
+                    "cookies_file": cookiesURL.lastPathComponent,
+                ],
+                "message": "Archivo cookies.txt guardado correctamente.",
+            ])
+            return
+        }
+
+        if method == "POST" && path == "/api/settings/cookies/clear" {
+            let cookiesURL = DownloadManagerEngine.managedCookiesURL()
+            try? FileManager.default.removeItem(at: cookiesURL)
+            let defaults = UserDefaults.standard
+            sendJson(conn, status: 200, dict: [
+                "ok": true,
+                "cookies_status": [
+                    "active": false,
+                    "source": "none",
+                    "detail": NSNull(),
+                ],
+                "settings": [
+                    "theme": defaults.string(forKey: "exclaim_theme") ?? "dark",
+                    "prefer_ytmusic_audio": defaults.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true,
+                    "cookies_file": "",
+                ],
+                "message": "Cookies eliminadas correctamente.",
+            ])
+            return
+        }
+
+        if method == "POST" && path == "/api/settings/cookies/test" {
+            let cookiesURL = DownloadManagerEngine.managedCookiesURL()
+            guard FileManager.default.fileExists(atPath: cookiesURL.path) else {
+                sendJson(conn, status: 200, dict: [
+                    "ok": false,
+                    "premium_detected": false,
+                    "max_audio_abr": 0,
+                    "source": "none",
+                    "message": "No hay archivo cookies.txt cargado.",
+                ])
+                return
+            }
+            var responseDict: [String: Any] = [
+                "ok": false,
+                "premium_detected": false,
+                "max_audio_abr": 0,
+                "source": "file",
+                "message": "No se pudo verificar la sesión.",
+            ]
+            do {
+                let out = try YTDLP.shared.run([
+                    "--dump-single-json",
+                    "--no-warnings",
+                    "--skip-download",
+                    "--socket-timeout", "15",
+                    "--cookies", cookiesURL.path,
+                    "https://music.youtube.com/watch?v=FXovf5dsRTw",
+                ], id: "cookie_test_\(UUID().uuidString)") { _, _ in }
+                if out.code == 0,
+                   let data = out.stdout.data(using: .utf8),
+                   let info = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                    let formats = (info["formats"] as? [[String: Any]]) ?? []
+                    var has141 = false
+                    var maxAbr = 0
+                    for f in formats {
+                        if "\(f["format_id"] ?? "")" == "141" { has141 = true }
+                        let vcodec = (f["vcodec"] as? String) ?? "none"
+                        let acodec = (f["acodec"] as? String) ?? "none"
+                        if vcodec == "none" && acodec != "none" {
+                            let abr = Int((f["abr"] as? Double ?? 0.0).rounded())
+                            if abr > maxAbr { maxAbr = abr }
+                        }
+                    }
+                    let premium = has141 || maxAbr >= 200
+                    responseDict = [
+                        "ok": true,
+                        "premium_detected": premium,
+                        "max_audio_abr": maxAbr,
+                        "source": "file",
+                        "message": premium
+                            ? "¡Sesión Premium activa! Audio máximo detectado: \(maxAbr) kbps."
+                            : "Cookies válidas, sin stream Premium 256k (máximo: ~\(maxAbr) kbps).",
+                    ]
+                } else {
+                    responseDict["message"] = out.errorMessage ?? "No se pudo verificar la sesión en YouTube Music."
+                }
+            } catch {
+                responseDict["message"] = "Error verificando cookies: \(error.localizedDescription)"
+            }
+            sendJson(conn, status: 200, dict: responseDict)
             return
         }
 
@@ -245,6 +392,18 @@ final class LocalHTTPServer {
             let playlistItems: [Int]? = rawItems.map { arr in
                 Array(Set(arr.compactMap { ($0 as? Int) ?? ($0 as? NSNumber)?.intValue }.filter { $0 >= 1 && $0 <= 1000 })).sorted()
             }
+            var playlistUrls: [Int: (url: String, title: String?)]?
+            if let rawPlUrls = req["playlist_urls"] as? [[String: Any]], !rawPlUrls.isEmpty {
+                var map: [Int: (url: String, title: String?)] = [:]
+                for entry in rawPlUrls {
+                    if let idx = (entry["index"] as? Int) ?? (entry["index"] as? NSNumber)?.intValue,
+                       let u = entry["url"] as? String, !u.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        map[idx] = (url: u.trimmingCharacters(in: .whitespacesAndNewlines), title: entry["title"] as? String)
+                    }
+                }
+                if !map.isEmpty { playlistUrls = map }
+            }
+            let defaultPrefer = UserDefaults.standard.object(forKey: "exclaim_prefer_ytm") as? Bool ?? true
             let jobReq = DownloadManagerEngine.JobRequest(
                 url: url,
                 mode: (req["mode"] as? String) ?? "video",
@@ -255,7 +414,9 @@ final class LocalHTTPServer {
                 embedMetadata: (req["embed_metadata"] as? Bool) ?? true,
                 titleHint: (req["title_hint"] as? String),
                 isPlaylist: isPlaylist,
-                playlistItems: playlistItems
+                playlistItems: playlistItems,
+                preferYtmAudio: (req["prefer_ytmusic_audio"] as? Bool) ?? defaultPrefer,
+                playlistUrls: playlistUrls
             )
             let job = engine.createJob(jobReq)
             sendJson(conn, status: 200, dict: job.toJsonDict())

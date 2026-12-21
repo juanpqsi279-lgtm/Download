@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -468,7 +469,7 @@ def _unique_target_path(dest_dir: Path, filename: str, *, skip_resolved: Path | 
 
 def _is_ignored_entry(entry: Path) -> bool:
     name_low = entry.name.lower()
-    return name_low in IGNORED_USB_ENTRIES or name_low.startswith("._") or name_low.startswith(".exclaim_tag_")
+    return name_low in IGNORED_USB_ENTRIES or name_low.startswith("._") or name_low.startswith(".exclaim_")
 
 
 def _collect_all_usb_folders(root_res: Path, *, max_depth: int = 4, limit: int = 200) -> list[dict[str, Any]]:
@@ -761,6 +762,25 @@ def _track_sort_key(item: Path, meta: dict[str, Any]) -> tuple[int, int, str]:
     return (2, 0, item.name.lower())
 
 
+def natural_track_sort_key(path: Path) -> tuple[int, str]:
+    """Sort key honoring numeric track prefixes (1, 2, ..., 10) before filename."""
+    stem = path.stem.lstrip()
+    match = re.match(r"^(\d{1,4})\b", stem)
+    num = int(match.group(1)) if match else 10**9
+    return (num, path.name.lower())
+
+
+def sattolo_derangement_indices(n: int) -> list[int]:
+    """Generate a uniform single-cycle derangement (zero fixed points for n >= 2)."""
+    if n < 2:
+        return list(range(n))
+    perm = list(range(n))
+    for i in range(n - 1, 0, -1):
+        j = secrets.randbelow(i)  # strictly < i => no index stays in its own slot
+        perm[i], perm[j] = perm[j], perm[i]
+    return perm
+
+
 def organize_usb_folder(
     drive_root: str,
     target_rel: str,
@@ -828,6 +848,65 @@ def organize_usb_folder(
             move_to_unique_destination(src, dest_sub)
             affected += 1
         return {"affected": affected, "strategy": strategy}
+
+    if strategy == "shuffle_derangement":
+        if len(audio_files) < 2:
+            return {
+                "affected": 0,
+                "strategy": strategy,
+                "algorithm": "sattolo_derangement",
+                "fixed_points": 0,
+                "errors": [],
+                "message": "Se necesitan al menos 2 canciones en esta carpeta para aleatorizar sin repetir posiciones.",
+            }
+        sorted_files = sorted(audio_files, key=natural_track_sort_key)
+        perm = sattolo_derangement_indices(len(sorted_files))
+        ordered = [sorted_files[i] for i in perm]
+        width = 3 if len(ordered) >= 100 else 2
+
+        stage_dir = target_dir / f".exclaim_shuf_{uuid.uuid4().hex}"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        staged: list[tuple[Path, Path, str]] = []
+        errors: list[str] = []
+        for idx, src in enumerate(ordered, start=1):
+            base_stem = strip_track_number_prefix(src.stem)
+            final_name = sanitize_usb_name(
+                f"{idx:0{width}d} - {base_stem}{src.suffix}",
+                car_safe=car_safe,
+            )
+            tmp_path = stage_dir / f"slot_{idx - 1}{src.suffix}"
+            try:
+                _invalidate_caches_for(src)
+                src.rename(tmp_path)
+                staged.append((src, tmp_path, final_name))
+            except OSError as exc:
+                errors.append(f"No se pudo preparar '{src.name}': {exc}")
+
+        for orig_src, tmp_path, final_name in staged:
+            final_target = _unique_target_path(target_dir, final_name)
+            try:
+                tmp_path.rename(final_target)
+                _invalidate_caches_for(final_target)
+                affected += 1
+            except OSError as exc:
+                try:
+                    tmp_path.rename(orig_src)
+                except OSError:
+                    pass
+                errors.append(f"No se pudo mover '{final_name}': {exc}")
+        try:
+            if not any(stage_dir.iterdir()):
+                stage_dir.rmdir()
+        except OSError:
+            pass
+        return {
+            "affected": affected,
+            "strategy": strategy,
+            "algorithm": "sattolo_derangement",
+            "fixed_points": 0,
+            "errors": errors,
+            "message": f"Se aleatorizaron {affected} canciones con algoritmo Sattolo (ninguna conservó su posición anterior).",
+        }
 
     if strategy == "fat32_clean":
         for src in audio_files:

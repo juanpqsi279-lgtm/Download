@@ -29,7 +29,7 @@ from app.media_service import (
     move_to_unique_destination,
     sanitize_folder_name,
 )
-from app.schemas import DownloadRequest, JobStatusResponse
+from app.schemas import AudioConvertRequest, DownloadRequest, JobStatusResponse
 
 TERMINAL_STATUSES = {"completed", "error", "cancelled"}
 
@@ -524,9 +524,60 @@ class JobManager:
         is_usb_job = bool(req.usb_drive_root)
         usb_tmp_base = job_dir.parent if is_usb_job else None
         try:
+            target_input: str | list[str] = req.url
+            if req.mode == "audio" and req.prefer_ytmusic_audio:
+                from concurrent.futures import ThreadPoolExecutor
+                from app.ytmusic_service import resolve_official_audio
+
+                if req.is_playlist and req.playlist_urls:
+                    self._update_job(
+                        job_id,
+                        force_notify=True,
+                        status="downloading",
+                        stage="Resolviendo pistas oficiales de YouTube Music...",
+                    )
+                    sorted_entries = sorted(
+                        (e for e in req.playlist_urls if isinstance(e, dict) and e.get("url")),
+                        key=lambda e: int(e.get("index") or 0),
+                    )
+                    def _resolve_entry(entry: dict[str, Any]) -> str:
+                        raw_u = str(entry.get("url") or "").strip()
+                        title_h = str(entry.get("title") or "").strip() or None
+                        resolved = resolve_official_audio(raw_u, title_h)
+                        return resolved.url if resolved else raw_u
+
+                    with ThreadPoolExecutor(max_workers=4) as pool:
+                        resolved_list = list(pool.map(_resolve_entry, sorted_entries))
+                    if resolved_list:
+                        target_input = resolved_list
+                elif not req.is_playlist:
+                    self._update_job(
+                        job_id,
+                        force_notify=True,
+                        status="downloading",
+                        stage="Buscando audio oficial de YouTube Music...",
+                    )
+                    resolved_single = resolve_official_audio(req.url, req.title_hint)
+                    if resolved_single:
+                        target_input = resolved_single.url
+
             ydl_opts = build_download_ydl_opts(req, job_dir, progress_hook, postprocessor_hook)
-            with YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(req.url, download=True)
+            from app.config import is_cookie_extraction_error
+
+            def _run_ydl(opts: dict[str, Any]) -> Any:
+                with YoutubeDL(opts) as ydl:
+                    if isinstance(target_input, list):
+                        return ydl.download(target_input)
+                    return ydl.extract_info(target_input, download=True)
+
+            try:
+                info = _run_ydl(ydl_opts)
+            except Exception as exc:
+                if "cookiesfrombrowser" in ydl_opts and is_cookie_extraction_error(str(exc)):
+                    retry_opts = {k: v for k, v in ydl_opts.items() if k != "cookiesfrombrowser"}
+                    info = _run_ydl(retry_opts)
+                else:
+                    raise
 
             if cancel_event.is_set():
                 raise DownloadCancelledError("Descarga cancelada por el usuario.")
@@ -707,6 +758,347 @@ class JobManager:
                     usb_tmp_base.rmdir()
                 except OSError:
                     pass
+
+    def create_convert_job(self, req: AudioConvertRequest) -> JobState:
+        """Create and launch a 4-worker parallel FFmpeg batch audio format conversion job."""
+        from app.config import resolve_binary
+        from app.library_service import AUDIO_EXTS, is_allowed_media_path
+        from app.usb_service import (
+            _is_ignored_entry,
+            assert_path_in_usb,
+            resolve_usb_drive,
+            resolve_usb_rel_path,
+        )
+
+        target_fmt = req.target_format.strip().lower()
+        if target_fmt not in {"mp3", "m4a", "opus", "flac", "wav"}:
+            raise ValueError(f"Formato de destino no soportado: {target_fmt}")
+        fmt_upper = target_fmt.upper()
+        ffmpeg_bin = resolve_binary("ffmpeg")
+        if not ffmpeg_bin:
+            raise RuntimeError("FFmpeg no está disponible para convertir archivos.")
+
+        candidates: list[Path] = []
+        seen: set[str] = set()
+
+        def _push(p: Path) -> None:
+            key = str(p.resolve()).lower()
+            if key not in seen:
+                seen.add(key)
+                candidates.append(p.resolve())
+
+        dest_drive_root: str | None = None
+        if req.scope == "usb":
+            if not req.root or not req.root.strip():
+                raise ValueError("Debes seleccionar una unidad USB.")
+            drive = resolve_usb_drive(req.root)
+            if not drive["writable"]:
+                raise PermissionError("La memoria USB está protegida contra escritura.")
+            dest_drive_root = str(drive["root_path"])
+            label_root = str(drive["display_name"])
+
+            if req.paths:
+                for raw in req.paths:
+                    p = Path(raw)
+                    assert_path_in_usb(p, dest_drive_root)
+                    if p.is_file() and p.suffix.lower() in AUDIO_EXTS:
+                        _push(p)
+            else:
+                target_dir = resolve_usb_rel_path(dest_drive_root, req.target_rel or "")
+                if not target_dir.is_dir():
+                    raise FileNotFoundError("La carpeta seleccionada no existe en la USB.")
+                if req.include_subfolders:
+                    for dirpath, dirnames, filenames in os.walk(target_dir, followlinks=False):
+                        cur = Path(dirpath)
+                        dirnames[:] = [d for d in dirnames if not _is_ignored_entry(cur / d)]
+                        for fname in filenames:
+                            cand = cur / fname
+                            if not _is_ignored_entry(cand) and cand.suffix.lower() in AUDIO_EXTS:
+                                try:
+                                    assert_path_in_usb(cand, dest_drive_root)
+                                    _push(cand)
+                                except PermissionError:
+                                    continue
+                else:
+                    for cand in target_dir.iterdir():
+                        if cand.is_file() and not _is_ignored_entry(cand) and cand.suffix.lower() in AUDIO_EXTS:
+                            try:
+                                assert_path_in_usb(cand, dest_drive_root)
+                                _push(cand)
+                            except PermissionError:
+                                continue
+        else:
+            if not req.paths:
+                raise ValueError("No se indicaron archivos para convertir.")
+            label_root = "Biblioteca"
+            for raw in req.paths:
+                p = Path(raw)
+                if p.is_file() and p.suffix.lower() in AUDIO_EXTS and is_allowed_media_path(p):
+                    _push(p)
+
+        to_convert: list[Path] = []
+        skipped = 0
+        for src in candidates:
+            if src.suffix.lower().lstrip(".") == target_fmt:
+                skipped += 1
+            else:
+                to_convert.append(src)
+
+        job_id = uuid.uuid4().hex[:12]
+        conv_dir = DOWNLOADS_DIR / f"conv_{job_id}"
+        conv_dir.mkdir(parents=True, exist_ok=True)
+        quality_label = (
+            f"Convertir → {fmt_upper} (Sin pérdida)"
+            if target_fmt in {"flac", "wav"}
+            else f"Convertir → {fmt_upper} ({req.bitrate} kbps)"
+        )
+        dummy_req = DownloadRequest(
+            url="https://localhost/convert",
+            mode="audio",
+            audio_format=target_fmt,  # type: ignore[arg-type]
+            audio_bitrate=req.bitrate,  # type: ignore[arg-type]
+            is_playlist=len(to_convert) > 1,
+            usb_drive_root=dest_drive_root,
+        )
+
+        if not to_convert:
+            shutil.rmtree(conv_dir, ignore_errors=True)
+            stage = (
+                f"Todas las pistas ({skipped}) ya están en formato {fmt_upper}."
+                if skipped > 0
+                else "No se encontraron pistas de audio válidas para convertir."
+            )
+            job = JobState(
+                job_id=job_id,
+                request=dummy_req,
+                job_dir=conv_dir,
+                mode="audio",
+                quality_label=quality_label,
+                title=f"Conversión → {fmt_upper}",
+                status="completed",
+                stage=stage,
+                percent=100.0,
+                eta=0,
+                saved_path=dest_drive_root,
+                is_persistent_file=True,
+                is_playlist=skipped > 1,
+            )
+            with self._lock:
+                self._jobs[job_id] = job
+            return job
+
+        job = JobState(
+            job_id=job_id,
+            request=dummy_req,
+            job_dir=conv_dir,
+            mode="audio",
+            quality_label=quality_label,
+            title=f"Convertir {len(to_convert)} → {fmt_upper} ({label_root})",
+            status="downloading",
+            stage=f"Preparando conversión de {len(to_convert)} pistas → {fmt_upper}...",
+            is_persistent_file=True,
+            is_playlist=len(to_convert) > 1,
+            total_items=len(to_convert),
+        )
+        with self._lock:
+            self._jobs[job_id] = job
+
+        self.ensure_started()
+        self._executor.submit(
+            self._run_convert_job,
+            job_id,
+            ffmpeg_bin,
+            to_convert,
+            skipped,
+            target_fmt,
+            int(req.bitrate),
+            bool(req.delete_originals),
+            bool(req.car_safe),
+            req.scope == "usb",
+            dest_drive_root,
+            conv_dir,
+            job.cancel_event,
+        )
+        return job
+
+    def _run_convert_job(
+        self,
+        job_id: str,
+        ffmpeg_bin: str,
+        files: list[Path],
+        skipped: int,
+        target_fmt: str,
+        bitrate: int,
+        delete_originals: bool,
+        car_safe: bool,
+        is_usb: bool,
+        dest_drive_root: str | None,
+        conv_dir: Path,
+        cancel_event: threading.Event,
+    ) -> None:
+        import base64
+        import subprocess
+        import sys
+        from concurrent.futures import ThreadPoolExecutor
+
+        from app.library_service import (
+            _apply_audio_metadata_core,
+            _invalidate_caches_for,
+            extract_embedded_cover_only,
+            probe_media_tags_direct,
+        )
+        from app.usb_service import _unique_target_path, sanitize_usb_name
+
+        total = len(files)
+        fmt_upper = target_fmt.upper()
+        write_lock = threading.Lock()
+        count_lock = threading.Lock()
+        done_ok = 0
+        done_fail = 0
+        total_bytes = 0
+        first_written: Path | None = None
+        last_err: str | None = None
+
+        def _convert_one(slot_and_src: tuple[int, Path]) -> None:
+            nonlocal done_ok, done_fail, total_bytes, first_written, last_err
+            slot_idx, src = slot_and_src
+            if cancel_event.is_set():
+                return
+            slot_dir = conv_dir / f"c_{slot_idx}"
+            slot_dir.mkdir(parents=True, exist_ok=True)
+            tmp_out = slot_dir / f"out.{target_fmt}"
+            try:
+                tags = probe_media_tags_direct(src)
+                cov = extract_embedded_cover_only(src)
+
+                cmd = [ffmpeg_bin, "-y", "-loglevel", "error", "-i", str(src), "-vn", "-map_metadata", "0"]
+                if target_fmt == "mp3":
+                    cmd.extend(["-c:a", "libmp3lame", "-b:a", f"{bitrate}k", "-id3v2_version", "3", "-write_id3v1", "1"])
+                elif target_fmt == "m4a":
+                    cmd.extend(["-c:a", "aac", "-b:a", f"{bitrate}k", "-movflags", "+faststart"])
+                elif target_fmt == "opus":
+                    cmd.extend(["-c:a", "libopus", "-b:a", f"{bitrate}k"])
+                elif target_fmt == "flac":
+                    cmd.extend(["-c:a", "flac"])
+                else:
+                    cmd.extend(["-c:a", "pcm_s16le"])
+                cmd.append(str(tmp_out))
+
+                kw: dict[str, Any] = {"capture_output": True, "check": False}
+                if sys.platform == "win32":
+                    kw["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                proc = subprocess.run(cmd, **kw)
+                if cancel_event.is_set():
+                    return
+                if proc.returncode != 0 or not tmp_out.is_file() or tmp_out.stat().st_size == 0:
+                    err_txt = (proc.stderr or b"").decode("utf-8", errors="ignore").strip()
+                    raise RuntimeError(err_txt or f"FFmpeg falló convirtiendo {src.name}.")
+
+                cov_b64 = base64.b64encode(cov[0]).decode("ascii") if cov else None
+                try:
+                    _apply_audio_metadata_core(
+                        tmp_out,
+                        title=tags.get("title") or None,
+                        artist=tags.get("artist") or None,
+                        album=tags.get("album") or None,
+                        year=str(tags.get("year") or "") or None,
+                        genre=tags.get("genre") or None,
+                        track=str(tags.get("track") or "") or None,
+                        cover_base64=cov_b64,
+                        allow_sidecar_fallback=False,
+                        source="usb" if is_usb else "downloaded",
+                    )
+                except Exception:
+                    pass
+
+                raw_name = f"{src.stem}.{target_fmt}"
+                desired_name = sanitize_usb_name(raw_name, is_folder=False, car_safe=car_safe) if is_usb else raw_name
+
+                with write_lock:
+                    dest_path = _unique_target_path(src.parent, desired_name)
+                    with tmp_out.open("rb") as rf, dest_path.open("wb") as wf:
+                        while True:
+                            chunk = rf.read(256 * 1024)
+                            if not chunk:
+                                break
+                            wf.write(chunk)
+                        wf.flush()
+                    if not dest_path.is_file() or dest_path.stat().st_size == 0:
+                        if dest_path.exists():
+                            dest_path.unlink(missing_ok=True)
+                        raise RuntimeError("El archivo convertido quedó vacío.")
+                    sz = dest_path.stat().st_size
+                    if delete_originals and dest_path.resolve() != src.resolve():
+                        src.unlink(missing_ok=True)
+                        _invalidate_caches_for(src)
+                    _invalidate_caches_for(dest_path)
+
+                with count_lock:
+                    done_ok += 1
+                    total_bytes += sz
+                    if first_written is None:
+                        first_written = dest_path
+                    cur_ok, cur_fail = done_ok, done_fail
+                self._update_job(
+                    job_id,
+                    status="downloading",
+                    completed_items=cur_ok,
+                    percent=min(99.0, (cur_ok + cur_fail) / total * 100.0),
+                    stage=f"Convirtiendo {cur_ok + cur_fail} de {total} · {src.name} → {fmt_upper}",
+                )
+            except Exception as exc:
+                with count_lock:
+                    done_fail += 1
+                    last_err = str(exc)
+                    cur_ok, cur_fail = done_ok, done_fail
+                self._update_job(
+                    job_id,
+                    status="downloading",
+                    completed_items=cur_ok,
+                    percent=min(99.0, (cur_ok + cur_fail) / total * 100.0),
+                    stage=f"Convirtiendo {cur_ok + cur_fail} de {total} · {src.name} (error)",
+                )
+            finally:
+                shutil.rmtree(slot_dir, ignore_errors=True)
+
+        try:
+            with ThreadPoolExecutor(max_workers=min(4, max(1, total))) as pool:
+                list(pool.map(_convert_one, enumerate(files)))
+        finally:
+            shutil.rmtree(conv_dir, ignore_errors=True)
+
+        if cancel_event.is_set():
+            self._update_job(job_id, force_notify=True, status="cancelled", stage="Conversión cancelada")
+            return
+
+        if done_ok == 0 and done_fail > 0:
+            self._update_job(
+                job_id,
+                force_notify=True,
+                status="error",
+                stage="Error en la conversión",
+                error=last_err or "No se pudo convertir ningún archivo.",
+            )
+            return
+
+        summary = f"¡{done_ok} pista(s) convertidas a {fmt_upper}!"
+        if skipped > 0:
+            summary += f" ({skipped} omitidas, ya estaban en {fmt_upper})"
+        if done_fail > 0:
+            summary += f" · {done_fail} con error"
+        saved_ref = str(first_written or dest_drive_root or "") or None
+        self._update_job(
+            job_id,
+            force_notify=True,
+            status="completed",
+            stage=summary,
+            percent=100.0,
+            eta=0,
+            completed_items=done_ok,
+            filesize=total_bytes,
+            saved_path=saved_ref,
+            output_path=first_written,
+        )
 
     def cleanup_expired_jobs(self, ttl_seconds: int = FILE_TTL_SECONDS) -> int:
         """Delete expired job entries and temp folders without touching persistent user files."""
